@@ -42,7 +42,9 @@ def parse_tag_list(value: str, *, lowercase_tags: bool = False) -> dict[str, str
     parts = value.split(";")
     if parts and all(character in " \t" for character in parts[-1]):
         parts.pop()
-    if not parts or (len(parts) == 1 and all(character in " \t" for character in parts[0])):
+    if not parts or (
+        len(parts) == 1 and all(character in " \t" for character in parts[0])
+    ):
         return {}
     name_pattern = _LOWER_TAG_NAME if lowercase_tags else _TAG_NAME
     tags: dict[str, str] = {}
@@ -71,7 +73,9 @@ def header_field_value_bytes(raw_field: bytes) -> bytes:
     return _UNFOLD.sub(rb"\1", value)
 
 
-def parse_header_tags(raw_field: bytes, *, lowercase_tags: bool = True) -> dict[str, str]:
+def parse_header_tags(
+    raw_field: bytes, *, lowercase_tags: bool = True
+) -> dict[str, str]:
     value = header_field_value_bytes(raw_field).decode("ascii")
     return parse_tag_list(value, lowercase_tags=lowercase_tags)
 

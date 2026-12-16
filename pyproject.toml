@@ -22,14 +22,12 @@ classifiers = [
 dynamic = [ "description", "version" ]
 dependencies = [
   "cryptography>=51.0.1",
-  "dnspython>=2.7.0",
+  "dnspython>=2.7",
   "idna>=3.22",
 ]
-
 [[project.authors]]
 name = "Johannes Maron"
 email = "johannes@maron.family"
-
 [project.urls]
 Changelog = "https://github.com/relays-to/dkim2/releases"
 Funding = "https://github.com/sponsors/codingjoe"
@@ -47,24 +45,22 @@ test = [
   "pytest-cov",
 ]
 
-[tool.flit.module]
-name = "dkim2"
-
 [tool.setuptools_scm]
 write_to = "dkim2/_version.py"
+
+[tool.flit.module]
+name = "dkim2"
 
 [tool.ruff]
 line-length = 88
 indent-width = 4
 src = [ "dkim2", "tests" ]
-
 [tool.ruff.format]
 preview = true
 indent-style = "space"
 quote-style = "double"
 line-ending = "auto"
 skip-magic-trailing-comma = false
-
 [tool.ruff.lint]
 extend-select = [
   "C90",
@@ -107,7 +103,6 @@ xfail_strict = true
 
 [tool.coverage.run]
 source = [ "dkim2" ]
-
 [tool.coverage.report]
 skip_covered = true
 show_missing = true

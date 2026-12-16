@@ -179,9 +179,7 @@ def _extract_dkim2_fields(
     return mi_headers, sig_headers
 
 
-def _fold_base64(
-    value: str, line_separator: str, width: int = 64
-) -> str:
+def _fold_base64(value: str, line_separator: str, width: int = 64) -> str:
     if len(value) <= width:
         return value
     return (line_separator + " ").join(
@@ -348,14 +346,10 @@ def sign(
     if algorithm_hint is not None and algorithm != algorithm_hint:
         raise KeyFormatError("private key does not match signature_algorithm")
     if algorithm == "rsa-sha256" and private_key.key_size < effective_min_bits:
-        raise KeyFormatError(
-            f"RSA key must be at least {effective_min_bits} bits"
-        )
+        raise KeyFormatError(f"RSA key must be at least {effective_min_bits} bits")
     next_domain_name: str | None = None
     if next_domain is not None:
-        next_domain_name = normalize_domain(
-            _to_text(next_domain, name="next_domain")
-        )
+        next_domain_name = normalize_domain(_to_text(next_domain, name="next_domain"))
         if not valid_domain(next_domain_name):
             raise ParameterError(f"invalid next_domain: {next_domain_name}")
     normalized_flags = _normalize_flags(flags)
@@ -433,17 +427,13 @@ def sign(
             else None
         )
         top_m = _field_number(top_mi, "m") if top_mi is not None else 0
-        hash_value = _mi_hash_value(
-            content_headers, body, hash_algorithms_list
-        )
+        hash_value = _mi_hash_value(content_headers, body, hash_algorithms_list)
         same_hashes = False
         if top_mi is not None:
             try:
                 top_tags = parse_header_tags(top_mi, lowercase_tags=True)
-                same_hashes = strip_fws(top_tags.get("h", "")) == strip_fws(
-                    hash_value
-                )
-            except (ValueError, UnicodeDecodeError):
+                same_hashes = strip_fws(top_tags.get("h", "")) == strip_fws(hash_value)
+            except ValueError, UnicodeDecodeError:
                 same_hashes = False
         if not same_hashes:
             new_mi = (top_m + 1, _build_mi_header(top_m + 1, hash_value, recipe))
@@ -468,9 +458,7 @@ def sign(
             raise ValidationError("existing DKIM2 chain is incomplete")
         top_m = max(_field_number(raw_mi, "m") for raw_mi in mi_headers)
     else:
-        hash_value = _mi_hash_value(
-            content_headers, body, hash_algorithms_list
-        )
+        hash_value = _mi_hash_value(content_headers, body, hash_algorithms_list)
         new_mi = (1, _build_mi_header(1, hash_value, None))
     existing_mi_entries = sorted(
         ((_field_number(raw_mi, "m"), raw_mi) for raw_mi in mi_headers),
@@ -501,9 +489,7 @@ def sign(
         chain_tags = [f"nd={next_domain_name}"]
     else:
         mf_b64 = _base64_text(to_rfc5321_path(mailfrom_text).encode("utf-8"))
-        rt_b64 = ",".join(
-            _base64_text(path.encode("utf-8")) for path in rcpt_paths
-        )
+        rt_b64 = ",".join(_base64_text(path.encode("utf-8")) for path in rcpt_paths)
         chain_tags = [f"mf={mf_b64}", f"rt={rt_b64}"]
     incomplete_header = _build_signature_header(
         sequence,
@@ -661,24 +647,21 @@ class DKIM2:
     @staticmethod
     def _ascii_tags(tags: dict[str, str]) -> dict[bytes, bytes]:
         return {
-            key.encode("ascii"): value.encode("ascii")
-            for key, value in tags.items()
+            key.encode("ascii"): value.encode("ascii") for key, value in tags.items()
         }
 
     @staticmethod
     def _signature_tags(raw: bytes) -> dict[str, str]:
         try:
             return parse_header_tags(raw, lowercase_tags=True)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError, UnicodeDecodeError:
             return {}
 
     def _set_signature_fields(self, header_block: bytes) -> None:
         headers, _body = parse_message(header_block)
         for raw in headers:
             if header_name(raw) == b"dkim2-signature":
-                self.signature_fields = self._ascii_tags(
-                    self._signature_tags(raw)
-                )
+                self.signature_fields = self._ascii_tags(self._signature_tags(raw))
                 return
 
     def verify_result(
@@ -710,9 +693,7 @@ class DKIM2:
         if self.message is None:
             return False
         sig_raws = [
-            raw
-            for raw in self._raw_headers
-            if header_name(raw) == b"dkim2-signature"
+            raw for raw in self._raw_headers if header_name(raw) == b"dkim2-signature"
         ]
         if idx < 0 or idx >= len(sig_raws):
             return False

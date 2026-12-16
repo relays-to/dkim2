@@ -159,15 +159,19 @@ def blank_signature_values(raw: bytes | str) -> bytes:
         if not separator or name.strip(b" \t\r\n") != b"s":
             continue
         pieces = re.split(rb"([,|])", value)
-        segments[index] = name + b"=" + b"".join(
-            piece
-            if piece in (b",", b"|")
-            else (
-                b":".join(piece.split(b":", 2)[:2]) + b":"
-                if piece.count(b":") >= 2
-                else piece
+        segments[index] = (
+            name
+            + b"="
+            + b"".join(
+                piece
+                if piece in (b",", b"|")
+                else (
+                    b":".join(piece.split(b":", 2)[:2]) + b":"
+                    if piece.count(b":") >= 2
+                    else piece
+                )
+                for piece in pieces
             )
-            for piece in pieces
         )
         break
     return prefix + b";".join(segments)

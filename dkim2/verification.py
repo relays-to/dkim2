@@ -1,7 +1,8 @@
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from .canonicalization import (
     blank_signature_values,
@@ -187,9 +188,7 @@ def _extract_failing_i(errors: list[str]) -> int | None:
     return None
 
 
-def _make_result(
-    errors: list[str], top_sig_i: int, top_domain: str
-) -> VerifyResult:
+def _make_result(errors: list[str], top_sig_i: int, top_domain: str) -> VerifyResult:
     if not errors:
         return VerifyResult(
             ok=True,
@@ -229,9 +228,9 @@ def _any_state(states: list[str]) -> str:
 def _combine(
     groups: list[list[tuple[str, str | None]]], no_group_passed: str
 ) -> str | None:
-    state = _any_state(
-        [_all_state([item_state for item_state, _ in group]) for group in groups]
-    )
+    state = _any_state([
+        _all_state([item_state for item_state, _ in group]) for group in groups
+    ])
     if state == "pass":
         return None
     if state == "fail" and len(groups) > 1:
@@ -304,9 +303,8 @@ def _parse_sig_groups(
         for parts in parts_list:
             selector = parts[0].strip(" \t")
             algorithm = parts[1].strip(" \t")
-            if (
-                not _SELECTOR_RE.fullmatch(selector)
-                or not _NAME_RE.fullmatch(algorithm)
+            if not _SELECTOR_RE.fullmatch(selector) or not _NAME_RE.fullmatch(
+                algorithm
             ):
                 return None, "syntax"
             try:
@@ -327,7 +325,7 @@ def parse_message_instance(
     ident = loose_m or ""
     try:
         tags = parse_header_tags(raw, lowercase_tags=True)
-    except (ValueError, UnicodeDecodeError):
+    except ValueError, UnicodeDecodeError:
         return None, f"PERMERROR: Message-Instance m={ident} syntax error"
     m_value = tags.get("m")
     if m_value is None:
@@ -380,7 +378,7 @@ def _decode_path_tag(value: str) -> str | None:
     try:
         raw = decode_base64(value, allow_fws=True, require_nonempty=True)
         text = raw.decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
+    except ValueError, UnicodeDecodeError:
         return None
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in text):
         return None
@@ -393,7 +391,7 @@ def parse_signature_field(raw: bytes) -> tuple[SignatureField | None, str | None
     loose_i = loose_tag_value(raw, "i") or ""
     try:
         tags = parse_header_tags(raw, lowercase_tags=True)
-    except (ValueError, UnicodeDecodeError):
+    except ValueError, UnicodeDecodeError:
         return None, f"PERMERROR: DKIM2-Signature i={loose_i} syntax error"
     i_value = tags.get("i")
     if not i_value:
@@ -447,9 +445,7 @@ def parse_signature_field(raw: bytes) -> tuple[SignatureField | None, str | None
     groups, error = _parse_sig_groups(tags["s"])
     if error:
         return None, f"PERMERROR: {who} syntax error"
-    selectors = [
-        item.selector.lower() for group in (groups or []) for item in group
-    ]
+    selectors = [item.selector.lower() for group in (groups or []) for item in group]
     if len(set(selectors)) != len(selectors):
         return None, f"PERMERROR: {who} has a duplicate selector"
     flags: list[str] = []
@@ -517,9 +513,7 @@ def _check_structure(
         mi_numbers.append(number)
     duplicate = _first_duplicate(mi_numbers)
     if duplicate is not None:
-        return _permerror(
-            f"PERMERROR: Message-Instance m={duplicate} is duplicated"
-        )
+        return _permerror(f"PERMERROR: Message-Instance m={duplicate} is duplicated")
     sig_entries: list[tuple[int, int | None]] = []
     sig_numbers: list[int] = []
     for raw in sig_raws:
@@ -541,31 +535,27 @@ def _check_structure(
         sig_entries.append((sequence, mi_number))
     duplicate_i = _first_duplicate(sig_numbers)
     if duplicate_i is not None:
-        return _permerror(
-            f"PERMERROR: DKIM2-Signature i={duplicate_i} is duplicated"
-        )
+        return _permerror(f"PERMERROR: DKIM2-Signature i={duplicate_i} is duplicated")
     mi_set = set(mi_numbers)
     sig_set = set(sig_numbers)
     if mi_set and max(mi_set) != len(mi_set):
         for number in range(1, len(mi_set) + 2):
             if number not in mi_set:
-                return _permerror(
-                    f"PERMERROR: Message-Instance m={number} missing"
-                )
+                return _permerror(f"PERMERROR: Message-Instance m={number} missing")
     for _sequence, mi_number in sig_entries:
         if mi_number is not None and mi_number not in mi_set:
-            return _permerror(
-                f"PERMERROR: Message-Instance m={mi_number} missing"
-            )
+            return _permerror(f"PERMERROR: Message-Instance m={mi_number} missing")
     if sig_set and max(sig_set) != len(sig_set):
         for number in range(1, len(sig_set) + 2):
             if number not in sig_set:
-                return _permerror(
-                    f"PERMERROR: DKIM2-Signature i={number} missing"
-                )
+                return _permerror(f"PERMERROR: DKIM2-Signature i={number} missing")
     if mi_set:
         signed_max = max(
-            (mi_number for _sequence, mi_number in sig_entries if mi_number is not None),
+            (
+                mi_number
+                for _sequence, mi_number in sig_entries
+                if mi_number is not None
+            ),
             default=0,
         )
         if max(mi_set) > signed_max:
@@ -587,45 +577,32 @@ def _check_mi_hashes(
         for hash_set in group:
             classification = classify_hash_algorithm(hash_set.algorithm)
             if classification == "insecure":
-                results.append(
-                    (
-                        "permerror",
-                        f"PERMERROR: Message-Instance m={instance.version} "
-                        f"algorithm {hash_set.algorithm} insecure",
-                    )
-                )
+                results.append((
+                    "permerror",
+                    f"PERMERROR: Message-Instance m={instance.version} "
+                    f"algorithm {hash_set.algorithm} insecure",
+                ))
                 continue
             if classification == "unknown":
-                results.append(
-                    (
-                        "permerror",
-                        f"PERMERROR: Message-Instance m={instance.version} "
-                        f"algorithm {hash_set.algorithm} unknown",
-                    )
-                )
+                results.append((
+                    "permerror",
+                    f"PERMERROR: Message-Instance m={instance.version} "
+                    f"algorithm {hash_set.algorithm} unknown",
+                ))
                 continue
-            if (
-                compute_header_hash(headers, hash_set.algorithm)
-                != hash_set.header_hash
-            ):
-                results.append(
-                    (
-                        "fail",
-                        f"FAIL: Message-Instance m={instance.version} "
-                        f"header hash {hash_set.algorithm} mismatch",
-                    )
-                )
+            if compute_header_hash(headers, hash_set.algorithm) != hash_set.header_hash:
+                results.append((
+                    "fail",
+                    f"FAIL: Message-Instance m={instance.version} "
+                    f"header hash {hash_set.algorithm} mismatch",
+                ))
                 break
-            if (
-                compute_body_hash(body, hash_set.algorithm) != hash_set.body_hash
-            ):
-                results.append(
-                    (
-                        "fail",
-                        f"FAIL: Message-Instance m={instance.version} "
-                        f"body hash {hash_set.algorithm} mismatch",
-                    )
-                )
+            if compute_body_hash(body, hash_set.algorithm) != hash_set.body_hash:
+                results.append((
+                    "fail",
+                    f"FAIL: Message-Instance m={instance.version} "
+                    f"body hash {hash_set.algorithm} mismatch",
+                ))
                 break
             results.append(("pass", None))
         groups.append(results)
@@ -653,9 +630,7 @@ def _loose_top_signature(sig_raws: list[bytes]) -> tuple[int, str]:
 
 def _rt_domains(signature: SignatureField) -> list[str]:
     return [
-        domain
-        for rt in signature.rt_paths
-        if (domain := path_domain(rt)) is not None
+        domain for rt in signature.rt_paths if (domain := path_domain(rt)) is not None
     ]
 
 
@@ -670,8 +645,7 @@ def _chain_custody_errors(signatures: list[SignatureField]) -> list[str]:
                         f"FAIL: DKIM2-Signature i={previous.sequence} nd= does not match"
                     )
             elif signature.nd is not None or (
-                signature.mf_path is not None
-                and signature.mf_path.strip() == "<>"
+                signature.mf_path is not None and signature.mf_path.strip() == "<>"
             ):
                 rt_domains = _rt_domains(previous)
                 if not any(
@@ -690,8 +664,7 @@ def _chain_custody_errors(signatures: list[SignatureField]) -> list[str]:
                 )
                 rt_domains = _rt_domains(previous)
                 if mf_domain is None or not any(
-                    relaxed_match(mf_domain, rt_domain)
-                    for rt_domain in rt_domains
+                    relaxed_match(mf_domain, rt_domain) for rt_domain in rt_domains
                 ):
                     errors.append(
                         f"FAIL: DKIM2-Signature i={signature.sequence} mf= does not "
@@ -815,12 +788,11 @@ class _PolicyCache:
                 if flags_value == "":
                     state = "open"
                 else:
-                    flags = [
-                        flag.strip(_WSP) for flag in flags_value.split(":")
-                    ]
-                    if not all(_POLICY_FLAG_RE.fullmatch(flag) for flag in flags):
-                        state = "strict"
-                    elif "strict" in flags:
+                    flags = [flag.strip(_WSP) for flag in flags_value.split(":")]
+                    if (
+                        not all(_POLICY_FLAG_RE.fullmatch(flag) for flag in flags)
+                        or "strict" in flags
+                    ):
                         state = "strict"
                     else:
                         state = "open"
@@ -871,8 +843,7 @@ def _from_authentic_errors(
             due = True
         else:
             due = previous_m is not None and any(
-                previous_m < version <= signature.mi_version
-                for version in changes_from
+                previous_m < version <= signature.mi_version for version in changes_from
             )
         previous_m = signature.mi_version
         if not due or signature.mi_version not in states:
@@ -916,25 +887,18 @@ def _verify_parsed(
     mail_from: str | bytes | None,
     rcpt_to: object,
     skip_timestamp_check: bool,
-    now: float | int | None,
+    now: float | None,
     policy_source: Callable[[str], object] | None,
 ) -> VerifyResult:
-    mi_raws = [
-        raw for raw in headers if header_name(raw) == b"message-instance"
-    ]
-    sig_raws = [
-        raw for raw in headers if header_name(raw) == b"dkim2-signature"
-    ]
+    mi_raws = [raw for raw in headers if header_name(raw) == b"message-instance"]
+    sig_raws = [raw for raw in headers if header_name(raw) == b"dkim2-signature"]
     if not mi_raws and not sig_raws:
         return _none_result()
     structure_error = _check_structure(headers, mi_raws, sig_raws)
     if structure_error is not None:
         return structure_error
     mi_entries = sorted(
-        (
-            (_parse_positive_number(loose_tag_value(raw, "m")), raw)
-            for raw in mi_raws
-        ),
+        ((_parse_positive_number(loose_tag_value(raw, "m")), raw) for raw in mi_raws),
         key=lambda item: item[0] or 0,
     )
     parsed_mis: dict[int, MessageInstance] = {}
@@ -970,9 +934,7 @@ def _verify_parsed(
             if recipes.headers is not None:
                 if "from" in recipes.headers:
                     changes_from.add(version)
-                current_headers = reconstruct_headers(
-                    current_headers, recipes.headers
-                )
+                current_headers = reconstruct_headers(current_headers, recipes.headers)
             if recipes.body is not None:
                 current_body = reconstruct_body(current_body, recipes.body)
         except InvalidRecipeJsonError:
@@ -984,10 +946,7 @@ def _verify_parsed(
         top_i, top_domain = _loose_top_signature(sig_raws)
         return _make_result(walk_errors, top_i, top_domain)
     signature_entries = sorted(
-        (
-            (_parse_positive_number(loose_tag_value(raw, "i")), raw)
-            for raw in sig_raws
-        ),
+        ((_parse_positive_number(loose_tag_value(raw, "i")), raw) for raw in sig_raws),
         key=lambda item: item[0] or 0,
     )
     parsed_signatures: dict[int, SignatureField] = {}
@@ -1032,9 +991,7 @@ def _verify_parsed(
                 f"MAIL FROM {mail_from_text} did not match"
             )
     for rcpt in rcpt_texts:
-        if not any(
-            envelope_address_equal(rcpt, rt) for rt in top_signature.rt_paths
-        ):
+        if not any(envelope_address_equal(rcpt, rt) for rt in top_signature.rt_paths):
             envelope_errors.append(
                 f"FAIL: DKIM2-Signature i={top_signature.sequence} "
                 f"RCPT TO {rcpt} did not match"
@@ -1048,9 +1005,7 @@ def _verify_parsed(
             if version <= signature.mi_version
         ]
         prior_signatures = [
-            other.raw
-            for other in signatures
-            if other.sequence < signature.sequence
+            other.raw for other in signatures if other.sequence < signature.sequence
         ]
         incomplete = blank_signature_values(signature.raw)
         data = b"".join(
@@ -1083,18 +1038,10 @@ def _verify_parsed(
     prior_errors = (
         timestamp_errors + envelope_errors + custody_errors + signature_errors
     )
-    policy = (
-        _PolicyCache(dnsfunc, timeout, policy_source)
-        if not prior_errors
-        else None
-    )
-    from_errors = _from_authentic_errors(
-        states, changes_from, signatures, policy
-    )
+    policy = _PolicyCache(dnsfunc, timeout, policy_source) if not prior_errors else None
+    from_errors = _from_authentic_errors(states, changes_from, signatures, policy)
     errors = prior_errors + from_errors
-    return _make_result(
-        errors, top_signature.sequence, top_signature.domain
-    )
+    return _make_result(errors, top_signature.sequence, top_signature.domain)
 
 
 def verify_result(
@@ -1108,7 +1055,7 @@ def verify_result(
     mail_from: str | bytes | None = None,
     rcpt_to: object = None,
     skip_timestamp_check: bool = False,
-    now: float | int | None = None,
+    now: float | None = None,
     policy_source: Callable[[str], object] | None = None,
 ) -> VerifyResult:
     if tlsrpt:
@@ -1145,7 +1092,7 @@ def verify(
     mail_from: str | bytes | None = None,
     rcpt_to: object = None,
     skip_timestamp_check: bool = False,
-    now: float | int | None = None,
+    now: float | None = None,
     policy_source: Callable[[str], object] | None = None,
 ) -> bool:
     try:

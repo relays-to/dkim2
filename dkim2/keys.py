@@ -265,7 +265,7 @@ def load_private_key(
                 loaded = serialization.load_pem_private_key(raw, password=None)
             else:
                 loaded = serialization.load_der_private_key(raw, password=None)
-        except (ValueError, TypeError, UnsupportedAlgorithm):
+        except ValueError, TypeError, UnsupportedAlgorithm:
             loaded = None
     else:
         loaded = data
@@ -281,7 +281,7 @@ def load_private_key(
     elif raw is not None:
         try:
             seed = base64.b64decode(strip_fws(raw.decode("ascii")), validate=True)
-        except (ValueError, UnicodeDecodeError, binascii.Error):
+        except ValueError, UnicodeDecodeError, binascii.Error:
             seed = None
     if seed is None or len(seed) != 32:
         raise KeyFormatError("could not load private key")
@@ -310,9 +310,7 @@ def sign_data(private_key: Any, algorithm: str, data: bytes) -> bytes:
     raise ParameterError(f"unsupported signature algorithm: {algorithm}")
 
 
-def verify_data(
-    public_key: Any, algorithm: str, data: bytes, signature: bytes
-) -> bool:
+def verify_data(public_key: Any, algorithm: str, data: bytes, signature: bytes) -> bool:
     try:
         if algorithm == "rsa-sha256":
             public_key.verify(signature, *_rsa_sha256_parameters(data))
@@ -320,17 +318,17 @@ def verify_data(
         if algorithm == "mldsa44":
             public_key.verify(signature, data, context=MLDSA_CONTEXT)
             return True
-    except (InvalidSignature, ValueError, TypeError):
+    except InvalidSignature, ValueError, TypeError:
         return False
     return False
 
 
 __all__ = [
-    "KeyFormatError",
-    "KeyRecordError",
     "MIN_RSA_BITS",
     "MLDSA_CONTEXT",
     "SIGNATURE_ALGORITHMS",
+    "KeyFormatError",
+    "KeyRecordError",
     "classify_hash_algorithm",
     "classify_signature_algorithm",
     "evaluate_pk",

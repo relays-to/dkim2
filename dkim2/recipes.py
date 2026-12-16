@@ -79,7 +79,9 @@ def _validate_step_value(kind: str, value: Any, path: str, last_end: int) -> Non
         if (
             not isinstance(value, list)
             or len(value) != 2
-            or any(not isinstance(item, int) or isinstance(item, bool) for item in value)
+            or any(
+                not isinstance(item, int) or isinstance(item, bool) for item in value
+            )
         ):
             raise InvalidRecipeStepError(path)
         start, end = value
@@ -179,12 +181,7 @@ def _apply_steps(
         value = step[kind]
         if kind == "c":
             start, end = value
-            if (
-                start < 1
-                or end < start
-                or start <= last_end
-                or end > len(source)
-            ):
+            if start < 1 or end < start or start <= last_end or end > len(source):
                 raise InvalidRecipeJsonError(
                     f"{path}[{index}] copy range is out of bounds"
                 )
@@ -209,9 +206,7 @@ def reconstruct_headers(
     for name, steps in header_recipes.items():
         name_bytes = name.encode("ascii")
         numbered = list(reversed(by_name.get(name_bytes, [])))
-        emitted = _apply_steps(
-            numbered, steps, f"h.{name}", prefix=name_bytes + b":"
-        )
+        emitted = _apply_steps(numbered, steps, f"h.{name}", prefix=name_bytes + b":")
         reconstructed[name_bytes] = list(reversed(emitted))
     result: list[bytes] = []
     remaining = dict(reconstructed)

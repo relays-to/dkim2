@@ -11,9 +11,7 @@ FROM_NONE = "none"
 FROM_MANY = "many"
 FROM_LITERAL = "literal"
 
-_DOMAIN_LABEL = re.compile(
-    r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
-)
+_DOMAIN_LABEL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
 
 
 def normalize_domain(domain: str) -> str:
@@ -71,9 +69,7 @@ def from_mailbox(headers: list[bytes]) -> tuple[str, str]:
     for raw in headers:
         if header_name(raw) != b"from":
             continue
-        value = header_field_value_bytes(raw).decode(
-            "utf-8", errors="surrogateescape"
-        )
+        value = header_field_value_bytes(raw).decode("utf-8", errors="surrogateescape")
         try:
             parsed = registry("From", value)
         except Exception:

@@ -28,14 +28,17 @@ Sign a message. Pass the envelope sender and recipients to record the Chain of C
 ```python
 import dkim2
 
-signed = dkim2.sign(
-    message,
-    b"selector",
-    b"example.com",
-    private_key,
-    mailfrom=b"<sender@example.com>",
-    rcptto=[b"<recipient@example.net>"],
-) + message
+signed = (
+    dkim2.sign(
+        message,
+        b"selector",
+        b"example.com",
+        private_key,
+        mailfrom=b"<sender@example.com>",
+        rcptto=[b"<recipient@example.net>"],
+    )
+    + message
+)
 ```
 
 Verify the message with a DNS callback:
@@ -44,10 +47,10 @@ Verify the message with a DNS callback:
 def dns_lookup(name: bytes, timeout: float = 5):
     return records.get(name, [])
 
+
 ok = dkim2.verify(signed, dnsfunc=dns_lookup)
 result = dkim2.verify_result(signed, dnsfunc=dns_lookup)
 print(result.status, result.message)
 ```
 
 For the class API, use `dkim2.DKIM2`.
-

@@ -18,7 +18,7 @@ def get_txt_records(name: bytes | str, timeout: float = 5) -> list[bytes]:
             search=True,
             raise_on_no_answer=False,
         )
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+    except dns.resolver.NXDOMAIN, dns.resolver.NoAnswer:
         return []
     except (
         dns.exception.Timeout,
