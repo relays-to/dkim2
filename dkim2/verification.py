@@ -140,14 +140,15 @@ class Verifier:
 
     @staticmethod
     def classify_status(errors: list[str]) -> str:
-        states = [
-            "temperror"
-            if error.startswith("TEMPERROR:")
-            else "fail"
-            if error.startswith("FAIL:")
-            else "permerror"
-            for error in errors
-        ]
+        states: list[str] = []
+        for error in errors:
+            match error.partition(":")[0]:
+                case "TEMPERROR":
+                    states.append("temperror")
+                case "FAIL":
+                    states.append("fail")
+                case _:
+                    states.append("permerror")
         return Verifier.combine_all(states)
 
     @staticmethod
@@ -182,18 +183,30 @@ class Verifier:
 
     @staticmethod
     def combine_all(states: list[str]) -> str:
-        if all(state == "pass" for state in states):
-            return "pass"
-        if all(state == "temperror" for state in states if state != "pass"):
-            return "temperror"
-        return "fail" if "fail" in states else "permerror"
+        match set(states):
+            case states_set if not states_set or states_set == {"pass"}:
+                return "pass"
+            case states_set if all(
+                state == "temperror" for state in states_set if state != "pass"
+            ):
+                return "temperror"
+            case states_set if "fail" in states_set:
+                return "fail"
+            case _:
+                return "permerror"
 
     @staticmethod
     def combine_any(states: list[str]) -> str:
-        for state in ("pass", "temperror", "fail"):
-            if state in states:
-                return state
-        return "permerror"
+        states_set = set(states)
+        match states_set:
+            case states_set if "pass" in states_set:
+                return "pass"
+            case states_set if "temperror" in states_set:
+                return "temperror"
+            case states_set if "fail" in states_set:
+                return "fail"
+            case _:
+                return "permerror"
 
     @staticmethod
     def combine_groups(
@@ -203,15 +216,22 @@ class Verifier:
             Verifier.combine_all([item_state for item_state, _ in group])
             for group in groups
         ])
-        if state == "pass":
-            return None
-        if state == "fail" and len(groups) > 1:
-            return no_group_passed
-        for group in groups:
-            for item_state, error in group:
-                if item_state == state:
-                    return error
-        return no_group_passed
+        match state:
+            case "pass":
+                return None
+            case "fail" if len(groups) > 1:
+                return no_group_passed
+            case _:
+                pass
+        return next(
+            (
+                error
+                for group in groups
+                for item_state, error in group
+                if item_state == state
+            ),
+            no_group_passed,
+        )
 
     @staticmethod
     def parse_group_items(value: str) -> list[list[list[str]]] | None:
@@ -310,13 +330,17 @@ class Verifier:
         if not tags["h"]:
             return None, f"PERMERROR: Message-Instance m={version} syntax error"
         hash_groups, error = Verifier.parse_hash_groups(tags["h"])
-        if error == "syntax":
-            return None, f"PERMERROR: Message-Instance m={version} syntax error"
-        if error == "duplicate":
-            return (
-                None,
-                f"PERMERROR: Message-Instance m={version} has a duplicate hash algorithm",
-            )
+        match error:
+            case "syntax":
+                return None, f"PERMERROR: Message-Instance m={version} syntax error"
+            case "duplicate":
+                return (
+                    None,
+                    f"PERMERROR: Message-Instance m={version} "
+                    f"has a duplicate hash algorithm",
+                )
+            case _:
+                pass
         recipes: RecipeDocument | None = None
         if "r" in tags:
             try:
@@ -437,8 +461,11 @@ class Verifier:
                     return None, f"PERMERROR: {who} syntax error"
                 rt_paths.append(decoded)
         groups, error = Verifier.parse_signature_groups(tags["s"])
-        if error:
-            return None, f"PERMERROR: {who} syntax error"
+        match error:
+            case None:
+                pass
+            case _:
+                return None, f"PERMERROR: {who} syntax error"
         selectors = [
             item.selector.lower() for group in (groups or []) for item in group
         ]
@@ -588,20 +615,23 @@ class Verifier:
             results: list[tuple[str, str | None]] = []
             for hash_set in group:
                 classification = KeyPolicy.classify_hash(hash_set.algorithm)
-                if classification == "insecure":
-                    results.append((
-                        "permerror",
-                        f"PERMERROR: Message-Instance m={instance.version} "
-                        f"algorithm {hash_set.algorithm} insecure",
-                    ))
-                    continue
-                if classification == "unknown":
-                    results.append((
-                        "permerror",
-                        f"PERMERROR: Message-Instance m={instance.version} "
-                        f"algorithm {hash_set.algorithm} unknown",
-                    ))
-                    continue
+                match classification:
+                    case "insecure":
+                        results.append((
+                            "permerror",
+                            f"PERMERROR: Message-Instance m={instance.version} "
+                            f"algorithm {hash_set.algorithm} insecure",
+                        ))
+                        continue
+                    case "unknown":
+                        results.append((
+                            "permerror",
+                            f"PERMERROR: Message-Instance m={instance.version} "
+                            f"algorithm {hash_set.algorithm} unknown",
+                        ))
+                        continue
+                    case _:
+                        pass
                 if (
                     calculate_header_hash(headers, hash_set.algorithm)
                     != hash_set.header_hash
@@ -621,8 +651,11 @@ class Verifier:
                     break
                 results.append(("pass", None))
             groups.append(results)
-            if Verifier.combine_groups([results], no_group_passed) is None:
-                return []
+            match Verifier.combine_groups([results], no_group_passed):
+                case None:
+                    return []
+                case _:
+                    pass
         error = Verifier.combine_groups(groups, no_group_passed)
         return [error] if error else []
 
@@ -717,12 +750,19 @@ class Verifier:
     ) -> tuple[str, str | None]:
         who = f"DKIM2-Signature i={signature.sequence}"
         classification = KeyPolicy.classify_signature(item.algorithm)
-        if classification != "ok":
-            state = "insecure" if classification == "insecure" else "unknown"
-            return (
-                "permerror",
-                f"PERMERROR: {who} selector {item.selector} algorithm {state}",
-            )
+        match classification:
+            case "ok":
+                pass
+            case "insecure":
+                return (
+                    "permerror",
+                    f"PERMERROR: {who} selector {item.selector} algorithm insecure",
+                )
+            case _:
+                return (
+                    "permerror",
+                    f"PERMERROR: {who} selector {item.selector} algorithm unknown",
+                )
         try:
             public_key, _keysize, key_type = fetch_public_key(
                 signature.domain,
@@ -768,12 +808,15 @@ class Verifier:
     ) -> str | None:
         who = f"DKIM2-Signature i={sequence}"
         kind, from_domain = FromMailbox.parse(headers)
-        if kind == FromMailbox.MANY:
-            return f"FAIL: {who} From has more than one address"
-        if kind == FromMailbox.NONE:
-            return f"FAIL: {who} matching From is not authentic"
-        if kind == FromMailbox.LITERAL:
-            return f"FAIL: {who} From uses a domain literal"
+        match kind:
+            case FromMailbox.MANY:
+                return f"FAIL: {who} From has more than one address"
+            case FromMailbox.NONE:
+                return f"FAIL: {who} matching From is not authentic"
+            case FromMailbox.LITERAL:
+                return f"FAIL: {who} From uses a domain literal"
+            case _:
+                pass
         signing_domain = DomainName.clean(domain)
         if DomainName.matches(from_domain, signing_domain):
             return None
@@ -782,13 +825,15 @@ class Verifier:
         if policy is None:
             return None
         state = policy.get_state(from_domain)
-        if state == "temperror":
-            return f"TEMPERROR: {who} policy for {from_domain} unavailable"
-        if state == "multiple":
-            return f"PERMERROR: {who} multiple records for {from_domain} policy"
-        if state == "strict":
-            return f"FAIL: {who} From {from_domain} forbids subdomain signing"
-        return None
+        match state:
+            case "temperror":
+                return f"TEMPERROR: {who} policy for {from_domain} unavailable"
+            case "multiple":
+                return f"PERMERROR: {who} multiple records for {from_domain} policy"
+            case "strict":
+                return f"FAIL: {who} From {from_domain} forbids subdomain signing"
+            case _:
+                return None
 
     @staticmethod
     def get_from_authentic_errors(
@@ -1032,11 +1077,17 @@ class Verifier:
                         signature, item, data, dnsfunc, timeout, min_bits
                     )
                     item_results.append(result)
-                    if result[0] == "fail":
+                    match result[0]:
+                        case "fail":
+                            break
+                        case _:
+                            pass
+                match Verifier.combine_groups([item_results], no_group_passed):
+                    case None:
+                        passed = True
                         break
-                if Verifier.combine_groups([item_results], no_group_passed) is None:
-                    passed = True
-                    break
+                    case _:
+                        pass
                 group_results.append(item_results)
             if not passed:
                 error = Verifier.combine_groups(group_results, no_group_passed)
@@ -1095,33 +1146,35 @@ class PolicyCache:
             return "temperror"
         texts = [record.decode("latin-1") for record in records]
         matching = [text for text in texts if KeyRecord.get_version(text) == "DKIM1"]
-        if not matching:
-            state = "open"
-        elif len(matching) > 1:
-            state = "multiple"
-        else:
-            tags = KeyRecord.parse(matching[0])
-            if tags is None:
-                state = "strict"
-            else:
-                flags_value = tags.get("f", "")
-                if flags_value == "":
-                    state = "open"
+        match len(matching):
+            case 0:
+                state = "open"
+            case 1:
+                tags = KeyRecord.parse(matching[0])
+                if tags is None:
+                    state = "strict"
                 else:
-                    flags = [
-                        flag.strip(VerificationPolicy.WHITESPACE)
-                        for flag in flags_value.split(":")
-                    ]
-                    if (
-                        not all(
-                            VerificationPolicy.POLICY_FLAG_PATTERN.fullmatch(flag)
-                            for flag in flags
-                        )
-                        or "strict" in flags
-                    ):
-                        state = "strict"
-                    else:
+                    flags_value = tags.get("f", "")
+                    if flags_value == "":
                         state = "open"
+                    else:
+                        flags = [
+                            flag.strip(VerificationPolicy.WHITESPACE)
+                            for flag in flags_value.split(":")
+                        ]
+                        match (
+                            all(
+                                VerificationPolicy.POLICY_FLAG_PATTERN.fullmatch(flag)
+                                for flag in flags
+                            ),
+                            "strict" in flags,
+                        ):
+                            case (True, False):
+                                state = "open"
+                            case _:
+                                state = "strict"
+            case _:
+                state = "multiple"
         self.states[domain] = state
         return state
 

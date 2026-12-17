@@ -82,47 +82,49 @@ class RecipeCodec:
     def validate_step_value(
         cls, kind: str, value: Any, path: str, last_end: int
     ) -> None:
-        if kind == "c":
-            if (
-                not isinstance(value, list)
-                or len(value) != 2
-                or any(
-                    not isinstance(item, int) or isinstance(item, bool)
-                    for item in value
-                )
-            ):
-                raise InvalidRecipeStepError(path)
-            start, end = value
-            if start < 1 or end < start or start <= last_end:
-                raise InvalidRecipeStepError(path)
-            return
-        if kind == "d":
-            if not isinstance(value, list) or not value:
-                raise InvalidRecipeStepError(path)
-            for item in value:
-                if not isinstance(item, str) or "\r" in item or "\n" in item:
-                    raise InvalidRecipeStepError(path)
-                try:
-                    item.encode("utf-8")
-                except UnicodeEncodeError as exc:
-                    raise InvalidRecipeStepError(path) from exc
-            return
-        if kind == "u":
-            if not isinstance(value, list) or not value:
-                raise InvalidRecipeStepError(path)
-            for item in value:
-                if not isinstance(item, str):
-                    raise InvalidRecipeStepError(path)
-                try:
-                    raw = TagList.decode_base64(
-                        item, allow_fws=False, require_nonempty=True
+        match kind:
+            case "c":
+                if (
+                    not isinstance(value, list)
+                    or len(value) != 2
+                    or any(
+                        not isinstance(item, int) or isinstance(item, bool)
+                        for item in value
                     )
-                except ValueError as exc:
-                    raise InvalidRecipeStepError(path) from exc
-                if b"\r" in raw or b"\n" in raw:
+                ):
                     raise InvalidRecipeStepError(path)
-            return
-        raise InvalidRecipeStepError(path)
+                start, end = value
+                if start < 1 or end < start or start <= last_end:
+                    raise InvalidRecipeStepError(path)
+                return
+            case "d":
+                if not isinstance(value, list) or not value:
+                    raise InvalidRecipeStepError(path)
+                for item in value:
+                    if not isinstance(item, str) or "\r" in item or "\n" in item:
+                        raise InvalidRecipeStepError(path)
+                    try:
+                        item.encode("utf-8")
+                    except UnicodeEncodeError as exc:
+                        raise InvalidRecipeStepError(path) from exc
+                return
+            case "u":
+                if not isinstance(value, list) or not value:
+                    raise InvalidRecipeStepError(path)
+                for item in value:
+                    if not isinstance(item, str):
+                        raise InvalidRecipeStepError(path)
+                    try:
+                        raw = TagList.decode_base64(
+                            item, allow_fws=False, require_nonempty=True
+                        )
+                    except ValueError as exc:
+                        raise InvalidRecipeStepError(path) from exc
+                    if b"\r" in raw or b"\n" in raw:
+                        raise InvalidRecipeStepError(path)
+                return
+            case _:
+                raise InvalidRecipeStepError(path)
 
     @classmethod
     def validate_steps(cls, steps: Any, path: str) -> list[dict[str, Any]]:
@@ -138,8 +140,11 @@ class RecipeCodec:
             if kind not in ("c", "d", "u"):
                 raise InvalidRecipeStepError(step_path)
             cls.validate_step_value(kind, value, step_path, last_end)
-            if kind == "c":
-                last_end = value[1]
+            match kind:
+                case "c":
+                    last_end = value[1]
+                case _:
+                    pass
             validated.append(step)
         return validated
 
@@ -201,19 +206,25 @@ class RecipeReconstructor:
         for index, step in enumerate(steps):
             kind = next(iter(step))
             value = step[kind]
-            if kind == "c":
-                start, end = value
-                if start < 1 or end < start or start <= last_end or end > len(source):
-                    raise InvalidRecipeStepError(f"{path}[{index}]")
-                last_end = end
-                emitted.extend(source[start - 1 : end])
-            elif kind == "d":
-                emitted.extend(prefix + item.encode("utf-8") for item in value)
-            else:
-                emitted.extend(
-                    prefix + TagList.decode_base64(item, allow_fws=False)
-                    for item in value
-                )
+            match kind:
+                case "c":
+                    start, end = value
+                    if (
+                        start < 1
+                        or end < start
+                        or start <= last_end
+                        or end > len(source)
+                    ):
+                        raise InvalidRecipeStepError(f"{path}[{index}]")
+                    last_end = end
+                    emitted.extend(source[start - 1 : end])
+                case "d":
+                    emitted.extend(prefix + item.encode("utf-8") for item in value)
+                case _:
+                    emitted.extend(
+                        prefix + TagList.decode_base64(item, allow_fws=False)
+                        for item in value
+                    )
         return emitted
 
     @classmethod

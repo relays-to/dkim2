@@ -37,19 +37,26 @@ class KeyPolicy:
 
     @classmethod
     def classify_hash(cls, algorithm: str) -> str:
-        if algorithm in cls.SUPPORTED_HASH_ALGORITHMS:
-            return "ok"
-        if algorithm in cls.WEAK_HASH_ALGORITHMS:
-            return "insecure"
-        return "unknown"
+        match algorithm:
+            case _ if algorithm in cls.SUPPORTED_HASH_ALGORITHMS:
+                return "ok"
+            case _ if algorithm in cls.WEAK_HASH_ALGORITHMS:
+                return "insecure"
+            case _:
+                return "unknown"
 
     @classmethod
     def classify_signature(cls, algorithm: str) -> str:
-        if algorithm in cls.SIGNATURE_ALGORITHMS:
-            return "ok"
-        if algorithm in cls.WEAK_SIGNATURE_ALGORITHMS or "sha1" in algorithm.lower():
-            return "insecure"
-        return "unknown"
+        match algorithm:
+            case _ if algorithm in cls.SIGNATURE_ALGORITHMS:
+                return "ok"
+            case _ if (
+                algorithm in cls.WEAK_SIGNATURE_ALGORITHMS
+                or "sha1" in algorithm.lower()
+            ):
+                return "insecure"
+            case _:
+                return "unknown"
 
 
 class KeyRecord:
@@ -90,27 +97,29 @@ class KeyRecord:
             raw = TagList.decode_base64(encoded, allow_fws=True, require_nonempty=True)
         except ValueError as exc:
             raise KeyRecordError("has a syntax error") from exc
-        if key_type == "mldsa44":
-            if mldsa is None:
-                raise KeyRecordError("is unavailable")
-            if len(raw) != 1312:
-                raise KeyRecordError("is malformed")
-            try:
-                key = mldsa.MLDSA44PublicKey.from_public_bytes(raw)
-            except ValueError as exc:
-                raise KeyRecordError("is malformed") from exc
-            return key, 1312 * 8, "mldsa44"
-        try:
-            key = serialization.load_der_public_key(raw)
-        except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
-            raise KeyRecordError("is malformed") from exc
-        if not isinstance(key, rsa.RSAPublicKey):
-            raise KeyRecordError("is malformed")
-        if key.key_size < max(min_bits, KeyPolicy.MIN_RSA_BITS):
-            raise KeyRecordError("too short")
-        if key.public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
-            raise KeyRecordError("is malformed")
-        return key, key.key_size, "rsa"
+        match key_type:
+            case "mldsa44":
+                if mldsa is None:
+                    raise KeyRecordError("is unavailable")
+                if len(raw) != 1312:
+                    raise KeyRecordError("is malformed")
+                try:
+                    key = mldsa.MLDSA44PublicKey.from_public_bytes(raw)
+                except ValueError as exc:
+                    raise KeyRecordError("is malformed") from exc
+                return key, 1312 * 8, "mldsa44"
+            case _:
+                try:
+                    key = serialization.load_der_public_key(raw)
+                except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
+                    raise KeyRecordError("is malformed") from exc
+                if not isinstance(key, rsa.RSAPublicKey):
+                    raise KeyRecordError("is malformed")
+                if key.key_size < max(min_bits, KeyPolicy.MIN_RSA_BITS):
+                    raise KeyRecordError("too short")
+                if key.public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
+                    raise KeyRecordError("is malformed")
+                return key, key.key_size, "rsa"
 
 
 class KeyRecordSet:
@@ -216,13 +225,15 @@ class KeyLoader:
                 seed = None
         if seed is None or len(seed) != 32:
             raise KeyFormatError("could not load private key")
-        if algorithm_hint == "rsa-sha256":
-            raise KeyFormatError("RSA private key must be PEM or DER")
-        if algorithm_hint == "mldsa44":
-            if mldsa is None:
-                raise KeyFormatError("ML-DSA-44 is not available")
-            return mldsa.MLDSA44PrivateKey.from_seed_bytes(seed), "mldsa44"
-        raise KeyFormatError("could not load private key")
+        match algorithm_hint:
+            case "rsa-sha256":
+                raise KeyFormatError("RSA private key must be PEM or DER")
+            case "mldsa44":
+                if mldsa is None:
+                    raise KeyFormatError("ML-DSA-44 is not available")
+                return mldsa.MLDSA44PrivateKey.from_seed_bytes(seed), "mldsa44"
+            case _:
+                raise KeyFormatError("could not load private key")
 
 
 class SignatureCipher:
@@ -236,11 +247,13 @@ class SignatureCipher:
 
     @classmethod
     def sign(cls, private_key: Any, algorithm: str, data: bytes) -> bytes:
-        if algorithm == "rsa-sha256":
-            return private_key.sign(*cls.rsa_sha256_parameters(data))
-        if algorithm == "mldsa44":
-            return private_key.sign(data, context=KeyPolicy.MLDSA_CONTEXT)
-        raise ParameterError(f"unsupported signature algorithm: {algorithm}")
+        match algorithm:
+            case "rsa-sha256":
+                return private_key.sign(*cls.rsa_sha256_parameters(data))
+            case "mldsa44":
+                return private_key.sign(data, context=KeyPolicy.MLDSA_CONTEXT)
+            case _:
+                raise ParameterError(f"unsupported signature algorithm: {algorithm}")
 
     @classmethod
     def verify(
@@ -251,15 +264,17 @@ class SignatureCipher:
         signature: bytes,
     ) -> bool:
         try:
-            if algorithm == "rsa-sha256":
-                public_key.verify(signature, *cls.rsa_sha256_parameters(data))
-                return True
-            if algorithm == "mldsa44":
-                public_key.verify(signature, data, context=KeyPolicy.MLDSA_CONTEXT)
-                return True
+            match algorithm:
+                case "rsa-sha256":
+                    public_key.verify(signature, *cls.rsa_sha256_parameters(data))
+                    return True
+                case "mldsa44":
+                    public_key.verify(signature, data, context=KeyPolicy.MLDSA_CONTEXT)
+                    return True
+                case _:
+                    return False
         except InvalidSignature, ValueError, TypeError:
             return False
-        return False
 
 
 def classify_hash_algorithm(algorithm: str) -> str:

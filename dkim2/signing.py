@@ -69,9 +69,11 @@ class MessageSigner:
         if value is None:
             return None
         algorithm = cls.to_text(value, name="signature_algorithm")
-        if classify_signature_algorithm(algorithm) != "ok":
-            raise ParameterError(f"unsupported signature algorithm: {algorithm}")
-        return algorithm
+        match classify_signature_algorithm(algorithm):
+            case "ok":
+                return algorithm
+            case _:
+                raise ParameterError(f"unsupported signature algorithm: {algorithm}")
 
     @classmethod
     def normalize_hash_algorithms(cls, value: object) -> list[str]:
@@ -335,8 +337,14 @@ def sign(
     private_key, algorithm = load_private_key(privkey, algorithm_hint)
     if algorithm_hint is not None and algorithm != algorithm_hint:
         raise KeyFormatError("private key does not match signature_algorithm")
-    if algorithm == "rsa-sha256" and private_key.key_size < effective_min_bits:
-        raise KeyFormatError(f"RSA key must be at least {effective_min_bits} bits")
+    match algorithm:
+        case "rsa-sha256":
+            if private_key.key_size < effective_min_bits:
+                raise KeyFormatError(
+                    f"RSA key must be at least {effective_min_bits} bits"
+                )
+        case _:
+            pass
     next_domain_name: str | None = None
     if next_domain is not None:
         next_domain_name = DomainName.clean(
