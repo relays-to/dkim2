@@ -66,32 +66,35 @@ class DomainName:
         return "".join(result)
 
     @classmethod
-    def parse_candidate(cls, value: str) -> str | None:
+    def parse_candidate(cls, value: str) -> str:
         text = cls.remove_comments(value).strip()
         start = text.find("<")
         end = text.rfind(">")
         if start != -1 and end > start:
             text = text[start + 1 : end].strip()
         if not text:
-            return None
+            raise ValueError("missing domain")
         if "@" in text:
             text = text.rpartition("@")[2].strip()
         if not text:
-            return None
+            raise ValueError("missing domain")
         parts = text.split()
         if not parts:
-            return None
+            raise ValueError("missing domain")
         text = parts[0]
         if text.startswith("[") and text.endswith("]"):
-            return None
+            raise ValueError("domain literal")
         normalized = cls.clean(text)
-        return normalized or None
+        if not normalized:
+            raise ValueError("invalid domain")
+        return normalized
 
     @classmethod
     def matches(cls, first: str, second: str) -> bool:
-        first_domain = cls.parse_candidate(first)
-        second_domain = cls.parse_candidate(second)
-        if first_domain is None or second_domain is None:
+        try:
+            first_domain = cls.parse_candidate(first)
+            second_domain = cls.parse_candidate(second)
+        except ValueError:
             return False
         return first_domain == second_domain or first_domain.endswith(
             "." + second_domain
@@ -142,13 +145,13 @@ class FromMailbox:
 
 class MailboxAddress:
     @classmethod
-    def parse(cls, value: str) -> tuple[str, str] | None:
+    def parse(cls, value: str) -> tuple[str, str]:
         text = value.strip()
         if "@" not in text:
-            return None
+            raise ValueError("missing at sign")
         local, _separator, domain = text.rpartition("@")
         if not local or not domain:
-            return None
+            raise ValueError("invalid mailbox")
         return local, domain
 
 
@@ -171,10 +174,10 @@ class EnvelopePath:
         inner = inner.strip()
         if not inner:
             return allow_null
-        mailbox = MailboxAddress.parse(inner)
-        if mailbox is None:
+        try:
+            local, domain = MailboxAddress.parse(inner)
+        except ValueError:
             return False
-        local, domain = mailbox
         if not local or not domain:
             return False
         if domain.startswith("[") and domain.endswith("]"):
@@ -192,10 +195,11 @@ class EnvelopePath:
         inner = inner.strip()
         if not inner:
             return None
-        mailbox = MailboxAddress.parse(inner)
-        if mailbox is None:
+        try:
+            _local, domain = MailboxAddress.parse(inner)
+        except ValueError:
             return None
-        domain = mailbox[1].strip()
+        domain = domain.strip()
         if not domain or (domain.startswith("[") and domain.endswith("]")):
             return None
         normalized = DomainName.clean(domain)
@@ -220,12 +224,10 @@ class EnvelopePath:
         if inner is None:
             inner = text
         inner = inner.strip()
-        mailbox = MailboxAddress.parse(inner)
-        if mailbox is None:
-            raise ParameterError(f"invalid mailbox: {address}")
-        local, domain = mailbox
-        if not local or not domain:
-            raise ParameterError(f"invalid mailbox: {address}")
+        try:
+            local, domain = MailboxAddress.parse(inner)
+        except ValueError as exc:
+            raise ParameterError(f"invalid mailbox: {address}") from exc
         if domain.startswith("[") and not domain.endswith("]"):
             raise ParameterError(f"invalid domain: {domain}")
         if not domain.startswith("["):
@@ -249,13 +251,10 @@ class EnvelopePath:
             second_inner = second.strip()
         if not first_inner or not second_inner:
             return allow_null and first_inner == second_inner
-        first_mailbox = MailboxAddress.parse(first_inner)
-        second_mailbox = MailboxAddress.parse(second_inner)
-        if first_mailbox is None or second_mailbox is None:
-            return False
-        first_local, first_domain = first_mailbox
-        second_local, second_domain = second_mailbox
-        if not first_local or not second_local:
+        try:
+            first_local, first_domain = MailboxAddress.parse(first_inner)
+            second_local, second_domain = MailboxAddress.parse(second_inner)
+        except ValueError:
             return False
         first_normalized = DomainName.clean(first_domain)
         second_normalized = DomainName.clean(second_domain)

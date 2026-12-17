@@ -78,21 +78,24 @@ class KeyRecord:
         return value.strip(cls.WHITESPACE)
 
     @classmethod
-    def parse(cls, txt: str) -> dict[str, str] | None:
+    def parse(cls, txt: str) -> dict[str, str]:
         try:
             tags = TagList.parse(txt, lowercase_tags=False)
-        except ValueError:
-            return None
+        except ValueError as exc:
+            raise ValueError("invalid key record") from exc
         if "v" in tags and (next(iter(tags)) != "v" or tags["v"] != "DKIM1"):
-            return None
+            raise ValueError("invalid key record version")
         return tags
 
     @classmethod
     def parse_public(
         cls, txt: str, *, min_bits: int = KeyPolicy.MIN_RSA_BITS
     ) -> tuple[Any, int, str]:
-        tags = cls.parse(txt)
-        if tags is None or "p" not in tags:
+        try:
+            tags = cls.parse(txt)
+        except ValueError as exc:
+            raise KeyRecordError("has a syntax error") from exc
+        if "p" not in tags:
             raise KeyRecordError("has a syntax error")
         encoded = TagList.strip_fws(tags["p"])
         if encoded == "":
@@ -292,7 +295,7 @@ def classify_signature_algorithm(algorithm: str) -> AlgorithmStatus:
     return KeyPolicy.classify_signature(algorithm)
 
 
-def parse_key_record(txt: str) -> dict[str, str] | None:
+def parse_key_record(txt: str) -> dict[str, str]:
     return KeyRecord.parse(txt)
 
 

@@ -56,6 +56,12 @@ class ParseErrorCode(StrEnum):
     DUPLICATE = "duplicate"
 
 
+class GroupParseError(ValueError):
+    def __init__(self, code: ParseErrorCode) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 class VerificationPolicy:
     MAX_AGE_SECONDS = 14 * 24 * 3600
     MAX_FUTURE_SECONDS = 24 * 3600
@@ -121,15 +127,15 @@ class SignatureField:
 
 class Verifier:
     @staticmethod
-    def parse_positive_number(value: str | None) -> int | None:
+    def parse_positive_number(value: str | None) -> int:
         if value is None:
-            return None
+            raise ValueError("missing number")
         text = value.strip(" \t")
         if not text or not text.isascii() or not text.isdigit():
-            return None
+            raise ValueError("invalid number")
         significant = text.lstrip("0")
         if not significant or len(significant) > 9:
-            return None
+            raise ValueError("invalid number")
         return int(significant)
 
     @staticmethod
@@ -267,30 +273,29 @@ class Verifier:
         )
 
     @staticmethod
-    def parse_group_items(value: str) -> list[list[list[str]]] | None:
+    def parse_group_items(value: str) -> list[list[list[str]]]:
         groups: list[list[list[str]]] = []
         for group_text in value.split("|"):
             if not group_text.strip(" \t"):
-                return None
+                raise ValueError("invalid group")
             items: list[list[str]] = []
             for item_text in group_text.split(","):
                 item = item_text.strip(" \t")
                 if not item:
-                    return None
+                    raise ValueError("invalid group item")
                 parts = item.split(":")
                 if len(parts) != 3:
-                    return None
+                    raise ValueError("invalid group item")
                 items.append(parts)
             groups.append(items)
         return groups
 
     @staticmethod
-    def parse_hash_groups(
-        value: str,
-    ) -> tuple[list[list[HashSet]] | None, ParseErrorCode | None]:
-        parsed = Verifier.parse_group_items(value)
-        if parsed is None:
-            return None, ParseErrorCode.SYNTAX
+    def parse_hash_groups(value: str) -> list[list[HashSet]]:
+        try:
+            parsed = Verifier.parse_group_items(value)
+        except ValueError as exc:
+            raise GroupParseError(ParseErrorCode.SYNTAX) from exc
         groups: list[list[HashSet]] = []
         algorithms: list[str] = []
         for parts_list in parsed:
@@ -298,7 +303,7 @@ class Verifier:
             for parts in parts_list:
                 algorithm = parts[0].strip(" \t")
                 if not VerificationPolicy.NAME_PATTERN.fullmatch(algorithm):
-                    return None, ParseErrorCode.SYNTAX
+                    raise GroupParseError(ParseErrorCode.SYNTAX)
                 try:
                     header_hash = TagList.decode_base64(
                         parts[1], allow_fws=True, require_nonempty=True
@@ -306,22 +311,21 @@ class Verifier:
                     body_hash = TagList.decode_base64(
                         parts[2], allow_fws=True, require_nonempty=True
                     )
-                except ValueError:
-                    return None, ParseErrorCode.SYNTAX
+                except ValueError as exc:
+                    raise GroupParseError(ParseErrorCode.SYNTAX) from exc
                 algorithms.append(algorithm)
                 items.append(HashSet(algorithm, header_hash, body_hash))
             groups.append(items)
         if len(set(algorithms)) != len(algorithms):
-            return None, ParseErrorCode.DUPLICATE
-        return groups, None
+            raise GroupParseError(ParseErrorCode.DUPLICATE)
+        return groups
 
     @staticmethod
-    def parse_signature_groups(
-        value: str,
-    ) -> tuple[list[list[SignatureItem]] | None, ParseErrorCode | None]:
-        parsed = Verifier.parse_group_items(value)
-        if parsed is None:
-            return None, ParseErrorCode.SYNTAX
+    def parse_signature_groups(value: str) -> list[list[SignatureItem]]:
+        try:
+            parsed = Verifier.parse_group_items(value)
+        except ValueError as exc:
+            raise GroupParseError(ParseErrorCode.SYNTAX) from exc
         groups: list[list[SignatureItem]] = []
         for parts_list in parsed:
             items: list[SignatureItem] = []
@@ -331,16 +335,16 @@ class Verifier:
                 if not VerificationPolicy.SELECTOR_PATTERN.fullmatch(
                     selector
                 ) or not VerificationPolicy.NAME_PATTERN.fullmatch(algorithm):
-                    return None, ParseErrorCode.SYNTAX
+                    raise GroupParseError(ParseErrorCode.SYNTAX)
                 try:
                     signature = TagList.decode_base64(
                         parts[2], allow_fws=True, require_nonempty=True
                     )
-                except ValueError:
-                    return None, ParseErrorCode.SYNTAX
+                except ValueError as exc:
+                    raise GroupParseError(ParseErrorCode.SYNTAX) from exc
                 items.append(SignatureItem(selector, algorithm, signature))
             groups.append(items)
-        return groups, None
+        return groups
 
     @staticmethod
     def parse_message_instance(
@@ -355,25 +359,31 @@ class Verifier:
         m_value = tags.get("m")
         if m_value is None:
             return None, f"PERMERROR: Message-Instance m={ident} tag=m missing"
-        version = Verifier.parse_positive_number(m_value)
-        if version is None:
+        try:
+            version = Verifier.parse_positive_number(m_value)
+        except ValueError:
             return None, f"PERMERROR: Message-Instance m={m_value} syntax error"
         if "h" not in tags:
             return None, f"PERMERROR: Message-Instance m={version} tag=h missing"
         if not tags["h"]:
             return None, f"PERMERROR: Message-Instance m={version} syntax error"
-        hash_groups, error = Verifier.parse_hash_groups(tags["h"])
-        match error:
-            case ParseErrorCode.SYNTAX:
-                return None, f"PERMERROR: Message-Instance m={version} syntax error"
-            case ParseErrorCode.DUPLICATE:
-                return (
-                    None,
-                    f"PERMERROR: Message-Instance m={version} "
-                    f"has a duplicate hash algorithm",
-                )
-            case _:
-                pass
+        try:
+            hash_groups = Verifier.parse_hash_groups(tags["h"])
+        except GroupParseError as exc:
+            match exc.code:
+                case ParseErrorCode.SYNTAX:
+                    return (
+                        None,
+                        f"PERMERROR: Message-Instance m={version} syntax error",
+                    )
+                case ParseErrorCode.DUPLICATE:
+                    return (
+                        None,
+                        f"PERMERROR: Message-Instance m={version} "
+                        f"has a duplicate hash algorithm",
+                    )
+                case _:
+                    raise
         recipes: RecipeDocument | None = None
         if "r" in tags:
             try:
@@ -406,21 +416,21 @@ class Verifier:
                     f"PERMERROR: Message-Instance m={version} has a null recipe",
                 )
         return (
-            MessageInstance(raw, version, tags, hash_groups or [], recipes),
+            MessageInstance(raw, version, tags, hash_groups, recipes),
             None,
         )
 
     @staticmethod
-    def decode_path_tag(value: str) -> str | None:
+    def decode_path_tag(value: str) -> str:
         try:
             raw = TagList.decode_base64(value, allow_fws=True, require_nonempty=True)
             text = raw.decode("utf-8")
-        except ValueError, UnicodeDecodeError:
-            return None
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValueError("invalid path tag") from exc
         if any(ord(character) < 0x20 or ord(character) == 0x7F for character in text):
-            return None
+            raise ValueError("invalid path tag")
         if not (text.startswith("<") and text.endswith(">")):
-            return None
+            raise ValueError("invalid path tag")
         return text
 
     @staticmethod
@@ -435,8 +445,9 @@ class Verifier:
         i_value = tags["i"]
         if not i_value:
             return None, f"PERMERROR: DKIM2-Signature i={loose_i} syntax error"
-        sequence = Verifier.parse_positive_number(i_value)
-        if sequence is None:
+        try:
+            sequence = Verifier.parse_positive_number(i_value)
+        except ValueError:
             return None, f"PERMERROR: DKIM2-Signature i={i_value} syntax error"
         who = f"DKIM2-Signature i={sequence}"
         for name in ("i", "m", "t", "d", "s"):
@@ -444,8 +455,9 @@ class Verifier:
                 return None, f"PERMERROR: {who} tag={name} missing"
             if not tags[name]:
                 return None, f"PERMERROR: {who} syntax error"
-        mi_version = Verifier.parse_positive_number(tags["m"])
-        if mi_version is None:
+        try:
+            mi_version = Verifier.parse_positive_number(tags["m"])
+        except ValueError:
             return None, f"PERMERROR: {who} syntax error"
         timestamp_text = tags["t"]
         if not timestamp_text.isascii() or not timestamp_text.isdigit():
@@ -481,27 +493,27 @@ class Verifier:
             rt_value = tags["rt"]
             if not rt_value:
                 return None, f"PERMERROR: {who} syntax error"
-            mf_path = Verifier.decode_path_tag(mf_value)
-            if mf_path is None or not EnvelopePath.is_valid(mf_path, allow_null=True):
+            try:
+                mf_path = Verifier.decode_path_tag(mf_value)
+                if not EnvelopePath.is_valid(mf_path, allow_null=True):
+                    raise ValueError("invalid path")
+            except ValueError:
                 return None, f"PERMERROR: {who} syntax error"
             for part in rt_value.split(","):
                 if not part.strip(" \t"):
                     return None, f"PERMERROR: {who} syntax error"
-                decoded = Verifier.decode_path_tag(part)
-                if decoded is None or not EnvelopePath.is_valid(
-                    decoded, allow_null=False
-                ):
+                try:
+                    decoded = Verifier.decode_path_tag(part)
+                    if not EnvelopePath.is_valid(decoded, allow_null=False):
+                        raise ValueError("invalid path")
+                except ValueError:
                     return None, f"PERMERROR: {who} syntax error"
                 rt_paths.append(decoded)
-        groups, error = Verifier.parse_signature_groups(tags["s"])
-        match error:
-            case None:
-                pass
-            case _:
-                return None, f"PERMERROR: {who} syntax error"
-        selectors = [
-            item.selector.lower() for group in (groups or []) for item in group
-        ]
+        try:
+            groups = Verifier.parse_signature_groups(tags["s"])
+        except GroupParseError:
+            return None, f"PERMERROR: {who} syntax error"
+        selectors = [item.selector.lower() for group in groups for item in group]
         if len(set(selectors)) != len(selectors):
             return None, f"PERMERROR: {who} has a duplicate selector"
         flags: list[str] = []
@@ -533,7 +545,7 @@ class Verifier:
                 timestamp,
                 domain,
                 tags,
-                groups or [],
+                groups,
                 mf_path,
                 rt_paths,
                 nd,
@@ -565,8 +577,9 @@ class Verifier:
                 return Verifier.permanent_error(
                     "PERMERROR: Message-Instance m= tag=m missing"
                 )
-            number = Verifier.parse_positive_number(m_text)
-            if number is None:
+            try:
+                number = Verifier.parse_positive_number(m_text)
+            except ValueError:
                 return Verifier.permanent_error(
                     f"PERMERROR: Message-Instance m={m_text} syntax error"
                 )
@@ -584,8 +597,9 @@ class Verifier:
                 return Verifier.permanent_error(
                     "PERMERROR: DKIM2-Signature i= tag=i missing"
                 )
-            sequence = Verifier.parse_positive_number(i_text)
-            if sequence is None:
+            try:
+                sequence = Verifier.parse_positive_number(i_text)
+            except ValueError:
                 return Verifier.permanent_error(
                     f"PERMERROR: DKIM2-Signature i={i_text} syntax error"
                 )
@@ -595,8 +609,9 @@ class Verifier:
                 return Verifier.permanent_error(
                     f"PERMERROR: DKIM2-Signature i={sequence} tag=m missing"
                 )
-            mi_number = Verifier.parse_positive_number(m_text)
-            if mi_number is None:
+            try:
+                mi_number = Verifier.parse_positive_number(m_text)
+            except ValueError:
                 return Verifier.permanent_error(
                     f"PERMERROR: DKIM2-Signature i={sequence} syntax error"
                 )
@@ -698,8 +713,11 @@ class Verifier:
         best_domain = ""
         for raw in sig_raws:
             i_text = TagList.get_loose_value(raw, "i")
-            sequence = Verifier.parse_positive_number(i_text)
-            if sequence is None or sequence < best_i:
+            try:
+                sequence = Verifier.parse_positive_number(i_text)
+            except ValueError:
+                continue
+            if sequence < best_i:
                 continue
             best_i = sequence
             d_text = TagList.get_loose_value(raw, "d")
@@ -949,10 +967,13 @@ class Verifier:
             return structure_error
         mi_entries = sorted(
             (
-                (Verifier.parse_positive_number(TagList.get_loose_value(raw, "m")), raw)
+                (
+                    Verifier.parse_positive_number(TagList.get_loose_value(raw, "m")),
+                    raw,
+                )
                 for raw in mi_raws
             ),
-            key=lambda item: item[0] or 0,
+            key=lambda item: item[0],
         )
         parsed_mis: dict[int, MessageInstance] = {}
         content_errors: list[str] = []
@@ -1014,10 +1035,13 @@ class Verifier:
             return Verifier.make_result(walk_errors, top_i, top_domain)
         signature_entries = sorted(
             (
-                (Verifier.parse_positive_number(TagList.get_loose_value(raw, "i")), raw)
+                (
+                    Verifier.parse_positive_number(TagList.get_loose_value(raw, "i")),
+                    raw,
+                )
                 for raw in sig_raws
             ),
-            key=lambda item: item[0] or 0,
+            key=lambda item: item[0],
         )
         parsed_signatures: dict[int, SignatureField] = {}
         signature_content_errors: list[str] = []
@@ -1186,8 +1210,9 @@ class PolicyCache:
             case 0:
                 state = PolicyState.OPEN
             case 1:
-                tags = KeyRecord.parse(matching[0])
-                if tags is None:
+                try:
+                    tags = KeyRecord.parse(matching[0])
+                except ValueError:
                     state = PolicyState.STRICT
                 else:
                     flags_value = tags.get("f", "")
