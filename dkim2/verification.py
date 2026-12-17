@@ -843,29 +843,32 @@ class Verifier:
         policy: PolicyCache | None,
     ) -> list[str]:
         ordered_signatures = sorted(signatures, key=lambda item: item.sequence)
-        versions = {1, *changes_from}
-        for version in sorted(versions):
-            if version not in states:
-                continue
-            signature = next(
-                (
-                    candidate
-                    for candidate in ordered_signatures
-                    if candidate.mi_version >= version
-                ),
-                None,
-            )
-            if signature is None:
-                continue
-            error = Verifier.get_from_pair_error(
-                signature.sequence,
-                states[version],
-                signature.domain,
-                policy,
-            )
-            if error:
-                return [error]
-        return []
+        errors: list[str] = []
+        for version in sorted({1, *changes_from}):
+            if (
+                version in states
+                and (
+                    signature := next(
+                        (
+                            candidate
+                            for candidate in ordered_signatures
+                            if candidate.mi_version >= version
+                        ),
+                        None,
+                    )
+                )
+                is not None
+                and (
+                    error := Verifier.get_from_pair_error(
+                        signature.sequence,
+                        states[version],
+                        signature.domain,
+                        policy,
+                    )
+                )
+            ):
+                errors.append(error)
+        return errors[:1]
 
     @staticmethod
     def decode_text(value: object) -> str:
