@@ -96,13 +96,11 @@ CV_None = b"none"
 USE_ASYNC = False
 
 __all__ = [
-    "AlgorithmStatus",
     "DKIM",
     "DKIM2",
-    "ParseErrorCode",
-    "PolicyState",
     "USE_ASYNC",
     "VERSION",
+    "AlgorithmStatus",
     "AuthresNotFoundError",
     "CV_Fail",
     "CV_None",
@@ -133,6 +131,8 @@ __all__ = [
     "MessageSigner",
     "NaClNotFoundError",
     "ParameterError",
+    "ParseErrorCode",
+    "PolicyState",
     "RecipeBuilder",
     "RecipeCodec",
     "RecipeDocument",
