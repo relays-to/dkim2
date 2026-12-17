@@ -37,6 +37,7 @@ from .exceptions import (
     ValidationError,
 )
 from .keys import (
+    AlgorithmStatus,
     DnsJsonKeySource,
     KeyLoader,
     KeyPolicy,
@@ -67,7 +68,10 @@ from .recipes import (
 from .signing import DKIM, DKIM2, MessageSigner, dkim_sign, sign
 from .taglist import TagList, get_default_logger, get_linesep, parse_tag_value
 from .verification import (
+    ParseErrorCode,
+    PolicyState,
     VerificationPolicy,
+    VerificationStatus,
     Verifier,
     VerifyResult,
     dkim_verify,
@@ -92,8 +96,11 @@ CV_None = b"none"
 USE_ASYNC = False
 
 __all__ = [
+    "AlgorithmStatus",
     "DKIM",
     "DKIM2",
+    "ParseErrorCode",
+    "PolicyState",
     "USE_ASYNC",
     "VERSION",
     "AuthresNotFoundError",
@@ -139,6 +146,7 @@ __all__ = [
     "UnknownKeyTypeError",
     "ValidationError",
     "VerificationPolicy",
+    "VerificationStatus",
     "Verifier",
     "VerifyResult",
     "__version__",

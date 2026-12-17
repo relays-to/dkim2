@@ -21,6 +21,7 @@ from .exceptions import (
     ValidationError,
 )
 from .keys import (
+    AlgorithmStatus,
     KeyPolicy,
     classify_signature_algorithm,
     load_private_key,
@@ -70,7 +71,7 @@ class MessageSigner:
             return None
         algorithm = cls.to_text(value, name="signature_algorithm")
         match classify_signature_algorithm(algorithm):
-            case "ok":
+            case AlgorithmStatus.OK:
                 return algorithm
             case _:
                 raise ParameterError(f"unsupported signature algorithm: {algorithm}")

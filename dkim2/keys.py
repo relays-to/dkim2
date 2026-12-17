@@ -2,6 +2,7 @@ import base64
 import binascii
 import hashlib
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -22,6 +23,12 @@ from .exceptions import KeyFormatError, KeyRecordError, ParameterError
 from .taglist import TagList
 
 
+class AlgorithmStatus(StrEnum):
+    OK = "ok"
+    INSECURE = "insecure"
+    UNKNOWN = "unknown"
+
+
 class KeyPolicy:
     MIN_RSA_BITS = 3072
     REQUIRED_RSA_EXPONENT = 65537
@@ -36,27 +43,27 @@ class KeyPolicy:
     KEY_TYPES = ("rsa", "mldsa44")
 
     @classmethod
-    def classify_hash(cls, algorithm: str) -> str:
+    def classify_hash(cls, algorithm: str) -> AlgorithmStatus:
         match algorithm:
             case _ if algorithm in cls.SUPPORTED_HASH_ALGORITHMS:
-                return "ok"
+                return AlgorithmStatus.OK
             case _ if algorithm in cls.WEAK_HASH_ALGORITHMS:
-                return "insecure"
+                return AlgorithmStatus.INSECURE
             case _:
-                return "unknown"
+                return AlgorithmStatus.UNKNOWN
 
     @classmethod
-    def classify_signature(cls, algorithm: str) -> str:
+    def classify_signature(cls, algorithm: str) -> AlgorithmStatus:
         match algorithm:
             case _ if algorithm in cls.SIGNATURE_ALGORITHMS:
-                return "ok"
+                return AlgorithmStatus.OK
             case _ if (
                 algorithm in cls.WEAK_SIGNATURE_ALGORITHMS
                 or "sha1" in algorithm.lower()
             ):
-                return "insecure"
+                return AlgorithmStatus.INSECURE
             case _:
-                return "unknown"
+                return AlgorithmStatus.UNKNOWN
 
 
 class KeyRecord:
@@ -277,11 +284,11 @@ class SignatureCipher:
             return False
 
 
-def classify_hash_algorithm(algorithm: str) -> str:
+def classify_hash_algorithm(algorithm: str) -> AlgorithmStatus:
     return KeyPolicy.classify_hash(algorithm)
 
 
-def classify_signature_algorithm(algorithm: str) -> str:
+def classify_signature_algorithm(algorithm: str) -> AlgorithmStatus:
     return KeyPolicy.classify_signature(algorithm)
 
 
@@ -402,6 +409,7 @@ def verify_data(public_key: Any, algorithm: str, data: bytes, signature: bytes) 
 
 
 __all__ = [
+    "AlgorithmStatus",
     "KeyFormatError",
     "KeyLoader",
     "KeyPolicy",

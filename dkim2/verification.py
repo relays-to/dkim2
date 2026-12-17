@@ -2,6 +2,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from .canonicalization import (
@@ -24,9 +25,35 @@ from .exceptions import (
     KeyRecordError,
     ParameterError,
 )
-from .keys import KeyPolicy, KeyRecord, fetch_public_key, verify_data
+from .keys import (
+    AlgorithmStatus,
+    KeyPolicy,
+    KeyRecord,
+    fetch_public_key,
+    verify_data,
+)
 from .recipes import RecipeCodec, RecipeDocument, RecipeReconstructor
 from .taglist import TagList
+
+
+class VerificationStatus(StrEnum):
+    NONE = "none"
+    PASS = "pass"
+    FAIL = "fail"
+    PERMERROR = "permerror"
+    TEMPERROR = "temperror"
+
+
+class PolicyState(StrEnum):
+    OPEN = "open"
+    MULTIPLE = "multiple"
+    STRICT = "strict"
+    TEMPERROR = "temperror"
+
+
+class ParseErrorCode(StrEnum):
+    SYNTAX = "syntax"
+    DUPLICATE = "duplicate"
 
 
 class VerificationPolicy:
@@ -44,7 +71,7 @@ class VerificationPolicy:
 @dataclass
 class VerifyResult:
     ok: bool
-    status: str
+    status: VerificationStatus
     failing_i: int | None
     domain: str | None
     message: str
@@ -109,7 +136,7 @@ class Verifier:
     def permanent_error(message: str) -> VerifyResult:
         return VerifyResult(
             ok=False,
-            status="permerror",
+            status=VerificationStatus.PERMERROR,
             failing_i=None,
             domain=None,
             message=message,
@@ -120,7 +147,7 @@ class Verifier:
     def permanent_error_list(errors: list[str]) -> VerifyResult:
         return VerifyResult(
             ok=False,
-            status="permerror",
+            status=VerificationStatus.PERMERROR,
             failing_i=Verifier.extract_failing_sequence(errors),
             domain=None,
             message=errors[0],
@@ -131,7 +158,7 @@ class Verifier:
     def none_result() -> VerifyResult:
         return VerifyResult(
             ok=False,
-            status="none",
+            status=VerificationStatus.NONE,
             failing_i=None,
             domain=None,
             message=VerificationPolicy.NONE_MESSAGE,
@@ -139,16 +166,16 @@ class Verifier:
         )
 
     @staticmethod
-    def classify_status(errors: list[str]) -> str:
-        states: list[str] = []
+    def classify_status(errors: list[str]) -> VerificationStatus:
+        states: list[VerificationStatus] = []
         for error in errors:
-            match error.partition(":")[0]:
-                case "TEMPERROR":
-                    states.append("temperror")
-                case "FAIL":
-                    states.append("fail")
+            match error.partition(":")[0].lower():
+                case VerificationStatus.TEMPERROR:
+                    states.append(VerificationStatus.TEMPERROR)
+                case VerificationStatus.FAIL:
+                    states.append(VerificationStatus.FAIL)
                 case _:
-                    states.append("permerror")
+                    states.append(VerificationStatus.PERMERROR)
         return Verifier.combine_all(states)
 
     @staticmethod
@@ -164,10 +191,11 @@ class Verifier:
         if not errors:
             return VerifyResult(
                 ok=True,
-                status="pass",
+                status=VerificationStatus.PASS,
                 failing_i=None,
                 domain=top_domain,
-                message=f"pass: DKIM2-Signature i={top_sig_i} d={top_domain}",
+                message=f"{VerificationStatus.PASS}: "
+                f"DKIM2-Signature i={top_sig_i} d={top_domain}",
                 errors=[],
             )
         status = Verifier.classify_status(errors)
@@ -182,44 +210,49 @@ class Verifier:
         )
 
     @staticmethod
-    def combine_all(states: list[str]) -> str:
+    def combine_all(states: list[VerificationStatus]) -> VerificationStatus:
         match set(states):
-            case states_set if not states_set or states_set == {"pass"}:
-                return "pass"
+            case states_set if not states_set or states_set == {
+                VerificationStatus.PASS
+            }:
+                return VerificationStatus.PASS
             case states_set if all(
-                state == "temperror" for state in states_set if state != "pass"
+                state == VerificationStatus.TEMPERROR
+                for state in states_set
+                if state != VerificationStatus.PASS
             ):
-                return "temperror"
-            case states_set if "fail" in states_set:
-                return "fail"
+                return VerificationStatus.TEMPERROR
+            case states_set if VerificationStatus.FAIL in states_set:
+                return VerificationStatus.FAIL
             case _:
-                return "permerror"
+                return VerificationStatus.PERMERROR
 
     @staticmethod
-    def combine_any(states: list[str]) -> str:
+    def combine_any(states: list[VerificationStatus]) -> VerificationStatus:
         states_set = set(states)
         match states_set:
-            case states_set if "pass" in states_set:
-                return "pass"
-            case states_set if "temperror" in states_set:
-                return "temperror"
-            case states_set if "fail" in states_set:
-                return "fail"
+            case states_set if VerificationStatus.PASS in states_set:
+                return VerificationStatus.PASS
+            case states_set if VerificationStatus.TEMPERROR in states_set:
+                return VerificationStatus.TEMPERROR
+            case states_set if VerificationStatus.FAIL in states_set:
+                return VerificationStatus.FAIL
             case _:
-                return "permerror"
+                return VerificationStatus.PERMERROR
 
     @staticmethod
     def combine_groups(
-        groups: list[list[tuple[str, str | None]]], no_group_passed: str
+        groups: list[list[tuple[VerificationStatus, str | None]]],
+        no_group_passed: str,
     ) -> str | None:
         state = Verifier.combine_any([
             Verifier.combine_all([item_state for item_state, _ in group])
             for group in groups
         ])
         match state:
-            case "pass":
+            case VerificationStatus.PASS:
                 return None
-            case "fail" if len(groups) > 1:
+            case VerificationStatus.FAIL if len(groups) > 1:
                 return no_group_passed
             case _:
                 pass
@@ -254,10 +287,10 @@ class Verifier:
     @staticmethod
     def parse_hash_groups(
         value: str,
-    ) -> tuple[list[list[HashSet]] | None, str | None]:
+    ) -> tuple[list[list[HashSet]] | None, ParseErrorCode | None]:
         parsed = Verifier.parse_group_items(value)
         if parsed is None:
-            return None, "syntax"
+            return None, ParseErrorCode.SYNTAX
         groups: list[list[HashSet]] = []
         algorithms: list[str] = []
         for parts_list in parsed:
@@ -265,7 +298,7 @@ class Verifier:
             for parts in parts_list:
                 algorithm = parts[0].strip(" \t")
                 if not VerificationPolicy.NAME_PATTERN.fullmatch(algorithm):
-                    return None, "syntax"
+                    return None, ParseErrorCode.SYNTAX
                 try:
                     header_hash = TagList.decode_base64(
                         parts[1], allow_fws=True, require_nonempty=True
@@ -274,21 +307,21 @@ class Verifier:
                         parts[2], allow_fws=True, require_nonempty=True
                     )
                 except ValueError:
-                    return None, "syntax"
+                    return None, ParseErrorCode.SYNTAX
                 algorithms.append(algorithm)
                 items.append(HashSet(algorithm, header_hash, body_hash))
             groups.append(items)
         if len(set(algorithms)) != len(algorithms):
-            return None, "duplicate"
+            return None, ParseErrorCode.DUPLICATE
         return groups, None
 
     @staticmethod
     def parse_signature_groups(
         value: str,
-    ) -> tuple[list[list[SignatureItem]] | None, str | None]:
+    ) -> tuple[list[list[SignatureItem]] | None, ParseErrorCode | None]:
         parsed = Verifier.parse_group_items(value)
         if parsed is None:
-            return None, "syntax"
+            return None, ParseErrorCode.SYNTAX
         groups: list[list[SignatureItem]] = []
         for parts_list in parsed:
             items: list[SignatureItem] = []
@@ -298,13 +331,13 @@ class Verifier:
                 if not VerificationPolicy.SELECTOR_PATTERN.fullmatch(
                     selector
                 ) or not VerificationPolicy.NAME_PATTERN.fullmatch(algorithm):
-                    return None, "syntax"
+                    return None, ParseErrorCode.SYNTAX
                 try:
                     signature = TagList.decode_base64(
                         parts[2], allow_fws=True, require_nonempty=True
                     )
                 except ValueError:
-                    return None, "syntax"
+                    return None, ParseErrorCode.SYNTAX
                 items.append(SignatureItem(selector, algorithm, signature))
             groups.append(items)
         return groups, None
@@ -331,9 +364,9 @@ class Verifier:
             return None, f"PERMERROR: Message-Instance m={version} syntax error"
         hash_groups, error = Verifier.parse_hash_groups(tags["h"])
         match error:
-            case "syntax":
+            case ParseErrorCode.SYNTAX:
                 return None, f"PERMERROR: Message-Instance m={version} syntax error"
-            case "duplicate":
+            case ParseErrorCode.DUPLICATE:
                 return (
                     None,
                     f"PERMERROR: Message-Instance m={version} "
@@ -610,22 +643,22 @@ class Verifier:
         no_group_passed = (
             f"FAIL: Message-Instance m={instance.version} no group of hashes passed"
         )
-        groups: list[list[tuple[str, str | None]]] = []
+        groups: list[list[tuple[VerificationStatus, str | None]]] = []
         for group in instance.hash_groups:
-            results: list[tuple[str, str | None]] = []
+            results: list[tuple[VerificationStatus, str | None]] = []
             for hash_set in group:
                 classification = KeyPolicy.classify_hash(hash_set.algorithm)
                 match classification:
-                    case "insecure":
+                    case AlgorithmStatus.INSECURE:
                         results.append((
-                            "permerror",
+                            VerificationStatus.PERMERROR,
                             f"PERMERROR: Message-Instance m={instance.version} "
                             f"algorithm {hash_set.algorithm} insecure",
                         ))
                         continue
-                    case "unknown":
+                    case AlgorithmStatus.UNKNOWN:
                         results.append((
-                            "permerror",
+                            VerificationStatus.PERMERROR,
                             f"PERMERROR: Message-Instance m={instance.version} "
                             f"algorithm {hash_set.algorithm} unknown",
                         ))
@@ -637,19 +670,19 @@ class Verifier:
                     != hash_set.header_hash
                 ):
                     results.append((
-                        "fail",
+                        VerificationStatus.FAIL,
                         f"FAIL: Message-Instance m={instance.version} "
                         f"header hash {hash_set.algorithm} mismatch",
                     ))
                     break
                 if calculate_body_hash(body, hash_set.algorithm) != hash_set.body_hash:
                     results.append((
-                        "fail",
+                        VerificationStatus.FAIL,
                         f"FAIL: Message-Instance m={instance.version} "
                         f"body hash {hash_set.algorithm} mismatch",
                     ))
                     break
-                results.append(("pass", None))
+                results.append((VerificationStatus.PASS, None))
             groups.append(results)
             match Verifier.combine_groups([results], no_group_passed):
                 case None:
@@ -747,20 +780,20 @@ class Verifier:
         dnsfunc: Callable[..., object],
         timeout: float,
         min_bits: int,
-    ) -> tuple[str, str | None]:
+    ) -> tuple[VerificationStatus, str | None]:
         who = f"DKIM2-Signature i={signature.sequence}"
         classification = KeyPolicy.classify_signature(item.algorithm)
         match classification:
-            case "ok":
+            case AlgorithmStatus.OK:
                 pass
-            case "insecure":
+            case AlgorithmStatus.INSECURE:
                 return (
-                    "permerror",
+                    VerificationStatus.PERMERROR,
                     f"PERMERROR: {who} selector {item.selector} algorithm insecure",
                 )
             case _:
                 return (
-                    "permerror",
+                    VerificationStatus.PERMERROR,
                     f"PERMERROR: {who} selector {item.selector} algorithm unknown",
                 )
         try:
@@ -773,29 +806,29 @@ class Verifier:
             )
         except KeyRecordError as exc:
             return (
-                "permerror",
+                VerificationStatus.PERMERROR,
                 f"PERMERROR: {who} public key {item.selector} {exc.what}",
             )
         except DnsTimeoutError:
             return (
-                "temperror",
+                VerificationStatus.TEMPERROR,
                 f"TEMPERROR: {who} public key {item.selector} could not be fetched",
             )
         except KeyError:
             return (
-                "permerror",
+                VerificationStatus.PERMERROR,
                 f"PERMERROR: {who} public key {item.selector} does not exist",
             )
         expected_key_type = KeyPolicy.SIGNATURE_ALGORITHMS[item.algorithm]
         if key_type != expected_key_type:
             return (
-                "permerror",
+                VerificationStatus.PERMERROR,
                 f"PERMERROR: {who} public key {item.selector} algorithm mismatch",
             )
         if verify_data(public_key, item.algorithm, data, item.value):
-            return "pass", None
+            return VerificationStatus.PASS, None
         return (
-            "fail",
+            VerificationStatus.FAIL,
             f"FAIL: {who} selector {item.selector} incorrect signature",
         )
 
@@ -826,11 +859,11 @@ class Verifier:
             return None
         state = policy.get_state(from_domain)
         match state:
-            case "temperror":
+            case PolicyState.TEMPERROR:
                 return f"TEMPERROR: {who} policy for {from_domain} unavailable"
-            case "multiple":
+            case PolicyState.MULTIPLE:
                 return f"PERMERROR: {who} multiple records for {from_domain} policy"
-            case "strict":
+            case PolicyState.STRICT:
                 return f"FAIL: {who} From {from_domain} forbids subdomain signing"
             case _:
                 return None
@@ -1071,17 +1104,17 @@ class Verifier:
                 f"FAIL: DKIM2-Signature i={signature.sequence} "
                 f"no group of signatures passed"
             )
-            group_results: list[list[tuple[str, str | None]]] = []
+            group_results: list[list[tuple[VerificationStatus, str | None]]] = []
             passed = False
             for group in signature.groups:
-                item_results: list[tuple[str, str | None]] = []
+                item_results: list[tuple[VerificationStatus, str | None]] = []
                 for item in group:
                     result = Verifier.verify_signature_item(
                         signature, item, data, dnsfunc, timeout, min_bits
                     )
                     item_results.append(result)
                     match result[0]:
-                        case "fail":
+                        case VerificationStatus.FAIL:
                             break
                         case _:
                             pass
@@ -1121,7 +1154,7 @@ class PolicyCache:
         self.dnsfunc = dnsfunc
         self.timeout = timeout
         self.source = source
-        self.states: dict[str, str] = {}
+        self.states: dict[str, PolicyState] = {}
 
     def get_records(self, domain: str) -> list[bytes]:
         if self.source is not None:
@@ -1139,27 +1172,27 @@ class PolicyCache:
                 records.append(str(item).encode("latin-1"))
         return records
 
-    def get_state(self, domain: str) -> str:
+    def get_state(self, domain: str) -> PolicyState:
         if domain in self.states:
             return self.states[domain]
         try:
             records = self.get_records(domain)
         except DnsTimeoutError:
-            self.states[domain] = "temperror"
-            return "temperror"
+            self.states[domain] = PolicyState.TEMPERROR
+            return PolicyState.TEMPERROR
         texts = [record.decode("latin-1") for record in records]
         matching = [text for text in texts if KeyRecord.get_version(text) == "DKIM1"]
         match len(matching):
             case 0:
-                state = "open"
+                state = PolicyState.OPEN
             case 1:
                 tags = KeyRecord.parse(matching[0])
                 if tags is None:
-                    state = "strict"
+                    state = PolicyState.STRICT
                 else:
                     flags_value = tags.get("f", "")
                     if flags_value == "":
-                        state = "open"
+                        state = PolicyState.OPEN
                     else:
                         flags = [
                             flag.strip(VerificationPolicy.WHITESPACE)
@@ -1170,14 +1203,14 @@ class PolicyCache:
                                 VerificationPolicy.POLICY_FLAG_PATTERN.fullmatch(flag)
                                 for flag in flags
                             ),
-                            "strict" in flags,
+                            PolicyState.STRICT in flags,
                         ):
                             case (True, False):
-                                state = "open"
+                                state = PolicyState.OPEN
                             case _:
-                                state = "strict"
+                                state = PolicyState.STRICT
             case _:
-                state = "multiple"
+                state = PolicyState.MULTIPLE
         self.states[domain] = state
         return state
 
