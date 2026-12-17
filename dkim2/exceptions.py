@@ -64,6 +64,10 @@ class InvalidRecipeJsonError(RecipeError):
     pass
 
 
+class InvalidRecipeComplexityError(RecipeError):
+    pass
+
+
 class InvalidRecipeStepError(RecipeError):
     def __init__(self, path: str) -> None:
         super().__init__(path)

@@ -5,7 +5,7 @@ import re
 class MessageCanonicalizer:
     UNFOLD_PATTERN = re.compile(rb"\r?\n([ \t])")
     WHITESPACE_RUN_PATTERN = re.compile(rb"[ \t]+")
-    FIELD_START_PATTERN = re.compile(rb"[^\s:]+[ \t]*:")
+    FIELD_START_PATTERN = re.compile(rb"[!-9;-~]+:")
     LINE_TERMINATOR_PATTERN = re.compile(rb"\r\n|\n|\r")
     IGNORED_NAMES = {
         b"apparently-to",

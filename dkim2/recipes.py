@@ -10,7 +10,11 @@ from .canonicalization import (
     calculate_body_hash,
     canonicalize_header_field,
 )
-from .exceptions import InvalidRecipeJsonError, InvalidRecipeStepError
+from .exceptions import (
+    InvalidRecipeComplexityError,
+    InvalidRecipeJsonError,
+    InvalidRecipeStepError,
+)
 from .taglist import TagList
 
 
@@ -48,7 +52,7 @@ class RecipeCodec:
         while stack:
             item, depth = stack.pop()
             if depth > cls.MAX_DEPTH:
-                raise InvalidRecipeJsonError("JSON is nested too deeply")
+                raise InvalidRecipeComplexityError("JSON is nested too deeply")
             if isinstance(item, dict):
                 stack.extend((child, depth + 1) for child in item.values())
             elif isinstance(item, list):
@@ -68,7 +72,7 @@ class RecipeCodec:
                 object_pairs_hook=cls.collect_object_pairs,
             )
         except RecursionError as exc:
-            raise InvalidRecipeJsonError("JSON is nested too deeply") from exc
+            raise InvalidRecipeComplexityError("JSON is nested too deeply") from exc
         except ValueError as exc:
             raise InvalidRecipeJsonError(str(exc)) from exc
         cls.check_depth(document)
@@ -123,7 +127,7 @@ class RecipeCodec:
     @classmethod
     def validate_steps(cls, steps: Any, path: str) -> list[dict[str, Any]]:
         if not isinstance(steps, list):
-            raise InvalidRecipeJsonError("recipe steps must be a list")
+            raise InvalidRecipeStepError(path)
         last_end = 0
         validated: list[dict[str, Any]] = []
         for index, step in enumerate(steps):
@@ -145,18 +149,18 @@ class RecipeCodec:
         if not isinstance(document, dict) or (
             "h" not in document and "b" not in document
         ):
-            raise InvalidRecipeJsonError("recipe must contain h or b")
+            raise InvalidRecipeStepError("root")
         parsed = RecipeDocument()
         if "h" in document:
             header_recipes = document["h"]
             if not isinstance(header_recipes, dict) or not header_recipes:
-                raise InvalidRecipeJsonError("h must be a non-empty object")
+                raise InvalidRecipeStepError("h")
             parsed.headers = {}
             for name, steps in header_recipes.items():
                 if not name or not cls.HEADER_NAME_PATTERN.fullmatch(name):
-                    raise InvalidRecipeJsonError("invalid header field name")
+                    raise InvalidRecipeStepError(f"h.{name}")
                 if not MessageCanonicalizer.is_header_hashed(name.encode("ascii")):
-                    raise InvalidRecipeJsonError("excluded header field name")
+                    raise InvalidRecipeStepError(f"h.{name}")
                 parsed.headers[name] = cls.validate_steps(steps, f"h.{name}")
         if "b" in document:
             body = document["b"]
@@ -200,9 +204,7 @@ class RecipeReconstructor:
             if kind == "c":
                 start, end = value
                 if start < 1 or end < start or start <= last_end or end > len(source):
-                    raise InvalidRecipeJsonError(
-                        f"{path}[{index}] copy range is out of bounds"
-                    )
+                    raise InvalidRecipeStepError(f"{path}[{index}]")
                 last_end = end
                 emitted.extend(source[start - 1 : end])
             elif kind == "d":

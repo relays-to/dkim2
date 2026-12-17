@@ -18,6 +18,7 @@ from .domains import DomainName, EnvelopePath, FromMailbox
 from .exceptions import (
     DKIMException,
     DnsTimeoutError,
+    InvalidRecipeComplexityError,
     InvalidRecipeJsonError,
     InvalidRecipeStepError,
     KeyRecordError,
@@ -304,8 +305,10 @@ class Verifier:
         version = Verifier.parse_positive_number(m_value)
         if version is None:
             return None, f"PERMERROR: Message-Instance m={m_value} syntax error"
-        if not tags.get("h"):
+        if "h" not in tags:
             return None, f"PERMERROR: Message-Instance m={version} tag=h missing"
+        if not tags["h"]:
+            return None, f"PERMERROR: Message-Instance m={version} syntax error"
         hash_groups, error = Verifier.parse_hash_groups(tags["h"])
         if error == "syntax":
             return None, f"PERMERROR: Message-Instance m={version} syntax error"
@@ -324,6 +327,12 @@ class Verifier:
                 return None, f"PERMERROR: Message-Instance m={version} syntax error"
             try:
                 recipes = RecipeCodec.decode(recipe_bytes)
+            except InvalidRecipeComplexityError:
+                return (
+                    None,
+                    f"PERMERROR: Message-Instance m={version} "
+                    f"JSON is unacceptably complex",
+                )
             except InvalidRecipeJsonError:
                 return (
                     None,
@@ -364,16 +373,20 @@ class Verifier:
             tags = TagList.parse_header(raw, lowercase_tags=True)
         except ValueError, UnicodeDecodeError:
             return None, f"PERMERROR: DKIM2-Signature i={loose_i} syntax error"
-        i_value = tags.get("i")
-        if not i_value:
+        if "i" not in tags:
             return None, f"PERMERROR: DKIM2-Signature i={loose_i} tag=i missing"
+        i_value = tags["i"]
+        if not i_value:
+            return None, f"PERMERROR: DKIM2-Signature i={loose_i} syntax error"
         sequence = Verifier.parse_positive_number(i_value)
         if sequence is None:
             return None, f"PERMERROR: DKIM2-Signature i={i_value} syntax error"
         who = f"DKIM2-Signature i={sequence}"
         for name in ("i", "m", "t", "d", "s"):
-            if not tags.get(name):
+            if name not in tags:
                 return None, f"PERMERROR: {who} tag={name} missing"
+            if not tags[name]:
+                return None, f"PERMERROR: {who} syntax error"
         mi_version = Verifier.parse_positive_number(tags["m"])
         if mi_version is None:
             return None, f"PERMERROR: {who} syntax error"
@@ -385,32 +398,42 @@ class Verifier:
         if not DomainName.is_valid(tags["d"]):
             return None, f"PERMERROR: {who} syntax error"
         domain = DomainName.clean(tags["d"])
+        if not domain or not DomainName.is_valid(domain, allow_trailing_dot=False):
+            return None, f"PERMERROR: {who} syntax error"
         nd: str | None = None
         mf_path: str | None = None
         rt_paths: list[str] = []
         if "nd" in tags:
-            nd_value = tags.get("nd")
+            nd_value = tags["nd"]
             if not nd_value or not DomainName.is_valid(nd_value):
                 return None, f"PERMERROR: {who} syntax error"
             if "mf" in tags or "rt" in tags:
                 unexpected = "mf" if "mf" in tags else "rt"
                 return None, f"PERMERROR: {who} tag={unexpected} was unexpected"
             nd = DomainName.clean(nd_value)
+            if not nd or not DomainName.is_valid(nd, allow_trailing_dot=False):
+                return None, f"PERMERROR: {who} syntax error"
         else:
-            mf_value = tags.get("mf")
-            rt_value = tags.get("rt")
-            if not mf_value:
+            if "mf" not in tags:
                 return None, f"PERMERROR: {who} tag=mf missing"
-            if not rt_value:
+            mf_value = tags["mf"]
+            if not mf_value:
+                return None, f"PERMERROR: {who} syntax error"
+            if "rt" not in tags:
                 return None, f"PERMERROR: {who} tag=rt missing"
+            rt_value = tags["rt"]
+            if not rt_value:
+                return None, f"PERMERROR: {who} syntax error"
             mf_path = Verifier.decode_path_tag(mf_value)
-            if mf_path is None:
+            if mf_path is None or not EnvelopePath.is_valid(mf_path, allow_null=True):
                 return None, f"PERMERROR: {who} syntax error"
             for part in rt_value.split(","):
                 if not part.strip(" \t"):
                     return None, f"PERMERROR: {who} syntax error"
                 decoded = Verifier.decode_path_tag(part)
-                if decoded is None:
+                if decoded is None or not EnvelopePath.is_valid(
+                    decoded, allow_null=False
+                ):
                     return None, f"PERMERROR: {who} syntax error"
                 rt_paths.append(decoded)
         groups, error = Verifier.parse_signature_groups(tags["s"])
@@ -493,7 +516,7 @@ class Verifier:
             return Verifier.permanent_error(
                 f"PERMERROR: Message-Instance m={duplicate} is duplicated"
             )
-        sig_entries: list[tuple[int, int | None]] = []
+        sig_entries: list[tuple[int, int]] = []
         sig_numbers: list[int] = []
         for raw in sig_raws:
             i_text = TagList.get_loose_value(raw, "i")
@@ -508,13 +531,15 @@ class Verifier:
                 )
             sig_numbers.append(sequence)
             m_text = TagList.get_loose_value(raw, "m")
-            mi_number: int | None = None
-            if m_text is not None:
-                mi_number = Verifier.parse_positive_number(m_text)
-                if mi_number is None:
-                    return Verifier.permanent_error(
-                        f"PERMERROR: DKIM2-Signature i={sequence} syntax error"
-                    )
+            if m_text is None:
+                return Verifier.permanent_error(
+                    f"PERMERROR: DKIM2-Signature i={sequence} tag=m missing"
+                )
+            mi_number = Verifier.parse_positive_number(m_text)
+            if mi_number is None:
+                return Verifier.permanent_error(
+                    f"PERMERROR: DKIM2-Signature i={sequence} syntax error"
+                )
             sig_entries.append((sequence, mi_number))
         duplicate_i = Verifier.get_smallest_duplicate(sig_numbers)
         if duplicate_i is not None:
@@ -530,7 +555,7 @@ class Verifier:
                         f"PERMERROR: Message-Instance m={number} missing"
                     )
         for _sequence, mi_number in sig_entries:
-            if mi_number is not None and mi_number not in mi_set:
+            if mi_number not in mi_set:
                 return Verifier.permanent_error(
                     f"PERMERROR: Message-Instance m={mi_number} missing"
                 )
@@ -542,11 +567,7 @@ class Verifier:
                     )
         if mi_set:
             signed_max = max(
-                (
-                    mi_number
-                    for _sequence, mi_number in sig_entries
-                    if mi_number is not None
-                ),
+                (mi_number for _sequence, mi_number in sig_entries),
                 default=0,
             )
             if max(mi_set) > signed_max:
@@ -616,9 +637,10 @@ class Verifier:
                 continue
             best_i = sequence
             d_text = TagList.get_loose_value(raw, "d")
+            candidate = DomainName.clean(d_text) if d_text else ""
             best_domain = (
-                DomainName.clean(d_text)
-                if d_text and DomainName.is_valid(d_text)
+                candidate
+                if DomainName.is_valid(candidate, allow_trailing_dot=False)
                 else ""
             )
         return best_i, best_domain
@@ -775,21 +797,24 @@ class Verifier:
         signatures: list[SignatureField],
         policy: PolicyCache | None,
     ) -> list[str]:
-        previous_m: int | None = None
-        for signature in signatures:
-            if signature.sequence == 1:
-                due = True
-            else:
-                due = previous_m is not None and any(
-                    previous_m < version <= signature.mi_version
-                    for version in changes_from
-                )
-            previous_m = signature.mi_version
-            if not due or signature.mi_version not in states:
+        ordered_signatures = sorted(signatures, key=lambda item: item.sequence)
+        versions = {1, *changes_from}
+        for version in sorted(versions):
+            if version not in states:
+                continue
+            signature = next(
+                (
+                    candidate
+                    for candidate in ordered_signatures
+                    if candidate.mi_version >= version
+                ),
+                None,
+            )
+            if signature is None:
                 continue
             error = Verifier.get_from_pair_error(
                 signature.sequence,
-                states[signature.mi_version],
+                states[version],
                 signature.domain,
                 policy,
             )
@@ -828,6 +853,7 @@ class Verifier:
         skip_timestamp_check: bool,
         now: float | None,
         policy_source: Callable[[str], object] | None,
+        accept_nd_domain: str | None = None,
     ) -> VerifyResult:
         mi_raws = [
             raw for raw in headers if get_header_name(raw) == b"message-instance"
@@ -896,6 +922,12 @@ class Verifier:
                     f"PERMERROR: Message-Instance m={version} contains invalid JSON"
                 )
                 break
+            except InvalidRecipeStepError as exc:
+                walk_errors.append(
+                    f"PERMERROR: Message-Instance m={version} "
+                    f"recipe {exc.path} is invalid"
+                )
+                break
         if walk_errors:
             top_i, top_domain = Verifier.get_top_signature(sig_raws)
             return Verifier.make_result(walk_errors, top_i, top_domain)
@@ -941,15 +973,22 @@ class Verifier:
                     )
         envelope_errors: list[str] = []
         if top_signature.nd is not None:
-            envelope_errors.append(
-                f"FAIL: DKIM2-Signature i={top_signature.sequence} unexpected nd= tag"
+            accepted_nd = (
+                DomainName.clean(accept_nd_domain)
+                if accept_nd_domain is not None
+                else ""
             )
+            if not accepted_nd or accepted_nd != top_signature.nd:
+                envelope_errors.append(
+                    f"FAIL: DKIM2-Signature i={top_signature.sequence} "
+                    f"unexpected nd= tag"
+                )
         mail_from_text, recipient_texts = Verifier.normalize_envelope(
             mail_from, recipients
         )
         if mail_from_text is not None:
             if top_signature.mf_path is None or not EnvelopePath.addresses_equal(
-                mail_from_text, top_signature.mf_path
+                mail_from_text, top_signature.mf_path, allow_null=True
             ):
                 envelope_errors.append(
                     f"FAIL: DKIM2-Signature i={top_signature.sequence} "
@@ -1112,6 +1151,7 @@ def verify_result(
     skip_timestamp_check: bool = False,
     now: float | None = None,
     policy_source: Callable[[str], object] | None = None,
+    accept_nd_domain: str | None = None,
 ) -> VerifyResult:
     if tlsrpt:
         raise ParameterError("DKIM2 does not support tlsrpt")
@@ -1130,6 +1170,7 @@ def verify_result(
         skip_timestamp_check,
         now,
         policy_source,
+        accept_nd_domain,
     )
     if logger is not None and hasattr(logger, "debug"):
         logger.debug("DKIM2 verification %s: %s", result.status, result.message)
@@ -1149,6 +1190,7 @@ def verify(
     skip_timestamp_check: bool = False,
     now: float | None = None,
     policy_source: Callable[[str], object] | None = None,
+    accept_nd_domain: str | None = None,
 ) -> bool:
     try:
         result = verify_result(
@@ -1163,6 +1205,7 @@ def verify(
             skip_timestamp_check=skip_timestamp_check,
             now=now,
             policy_source=policy_source,
+            accept_nd_domain=accept_nd_domain,
         )
     except DKIMException as exc:
         if logger is not None and hasattr(logger, "debug"):

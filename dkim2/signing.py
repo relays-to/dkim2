@@ -54,11 +54,14 @@ class MessageSigner:
         if isinstance(value, bytes):
             result = value
         elif isinstance(value, str):
-            result = value.encode("ascii")
+            try:
+                result = value.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise ParameterError("linesep must be ASCII") from exc
         else:
             raise ParameterError("linesep must be bytes or str")
-        if not result:
-            raise ParameterError("linesep must not be empty")
+        if result not in (b"\r\n", b"\n"):
+            raise ParameterError("linesep must be CRLF or LF")
         return result
 
     @classmethod
@@ -127,7 +130,7 @@ class MessageSigner:
             text = cls.to_text(item, name="envelope path")
             if not text:
                 raise ParameterError("envelope path must not be empty")
-            paths.append(EnvelopePath.to_rfc5321(text))
+            paths.append(EnvelopePath.to_rfc5321(text, allow_null=False))
         return paths
 
     @staticmethod
@@ -307,6 +310,7 @@ def sign(
     previous_message: bytes | None = None,
     minkey: int = KeyPolicy.MIN_RSA_BITS,
     skip_timestamp_check: bool = False,
+    allow_nd_handoff: bool = False,
 ) -> bytes:
     MessageSigner.reject_unsupported_arguments(
         identity, canonicalize, include_headers, length, tlsrpt
@@ -392,6 +396,7 @@ def sign(
                 timeout=timeout,
                 minkey=effective_min_bits,
                 skip_timestamp_check=skip_timestamp_check,
+                accept_nd_domain=domain_name if allow_nd_handoff else None,
             )
             if not previous_result.ok:
                 raise ValidationError(
@@ -454,6 +459,7 @@ def sign(
             timeout=timeout,
             minkey=effective_min_bits,
             skip_timestamp_check=skip_timestamp_check,
+            accept_nd_domain=domain_name if allow_nd_handoff else None,
         )
         if not existing_result.ok:
             raise ValidationError(
@@ -462,7 +468,6 @@ def sign(
             )
         if not mi_headers or not sig_headers:
             raise ValidationError("existing DKIM2 chain is incomplete")
-        top_m = max(MessageSigner.field_number(raw_mi, "m") for raw_mi in mi_headers)
     else:
         hash_value = MessageSigner.message_instance_hash_value(
             content_headers, body, hash_algorithms_list
@@ -506,7 +511,7 @@ def sign(
         chain_tags = [f"nd={next_domain_name}"]
     else:
         mf_b64 = MessageSigner.base64_text(
-            EnvelopePath.to_rfc5321(mail_from_text).encode("utf-8")
+            EnvelopePath.to_rfc5321(mail_from_text, allow_null=True).encode("utf-8")
         )
         rt_b64 = ",".join(
             MessageSigner.base64_text(path.encode("utf-8")) for path in recipient_paths
@@ -623,6 +628,7 @@ class DKIM2:
         timeout: float | None = None,
         previous_message: bytes | None = None,
         skip_timestamp_check: bool = False,
+        allow_nd_handoff: bool = False,
     ) -> bytes:
         if self.message is None:
             raise MessageFormatError("no message set")
@@ -656,6 +662,7 @@ class DKIM2:
             previous_message=previous_message,
             minkey=self.minkey,
             skip_timestamp_check=skip_timestamp_check,
+            allow_nd_handoff=allow_nd_handoff,
         )
         self.set_signature_fields(result)
         self.domain = self.signature_fields.get(b"d", b"")

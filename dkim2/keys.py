@@ -14,6 +14,7 @@ except ImportError:
     mldsa = None
 
 from .dns import (
+    TxtRecord,
     get_txt_records as fetch_txt_records,
     lookup_txt_records,
 )
@@ -334,7 +335,9 @@ def lookup_public_key(
         return key, key_type
     if hasattr(dns_source, "txt_records"):
         query = f"{selector_name}._domainkey.{domain_name}."
-        records = list(dns_source.txt_records(query))
+        records = [
+            TxtRecord.to_bytes(record) for record in dns_source.txt_records(query)
+        ]
     elif isinstance(dns_source, dict):
         records = DnsJsonKeySource.get_records(
             dns_source, domain_name, f"{selector_name}._domainkey"
