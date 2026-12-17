@@ -34,8 +34,8 @@ signed = (
         b"selector",
         b"example.com",
         private_key,
-        mailfrom=b"<sender@example.com>",
-        rcptto=[b"<recipient@example.net>"],
+        mail_from=b"<sender@example.com>",
+        recipients=[b"<recipient@example.net>"],
     )
     + message
 )

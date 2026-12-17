@@ -3,6 +3,18 @@ from collections.abc import Callable
 from .exceptions import DnsTimeoutError
 
 
+class TxtRecord:
+    @classmethod
+    def to_bytes(cls, item: object) -> bytes:
+        if isinstance(item, bytes):
+            return item
+        if isinstance(item, str):
+            return item.encode("utf-8")
+        if isinstance(item, (list, tuple)):
+            return b"".join(cls.to_bytes(part) for part in item)
+        raise TypeError("DNS record must be bytes, str, or a sequence of them")
+
+
 def get_txt_records(name: bytes | str, timeout: float = 5) -> list[bytes]:
     try:
         import dns.exception
@@ -36,16 +48,6 @@ def get_txt(name: bytes | str, timeout: float = 5) -> bytes | None:
     return records[0] if records else None
 
 
-def _record_bytes(item: object) -> bytes:
-    if isinstance(item, bytes):
-        return item
-    if isinstance(item, str):
-        return item.encode("utf-8")
-    if isinstance(item, (list, tuple)):
-        return b"".join(_record_bytes(part) for part in item)
-    raise TypeError("DNS record must be bytes, str, or a sequence of them")
-
-
 def lookup_txt_records(
     dnsfunc: Callable[..., object], name: bytes, timeout: float
 ) -> list[bytes]:
@@ -53,7 +55,7 @@ def lookup_txt_records(
     if result is None:
         return []
     if isinstance(result, (bytes, str)):
-        return [_record_bytes(result)]
+        return [TxtRecord.to_bytes(result)]
     if not isinstance(result, (list, tuple)):
         raise TypeError("DNS callback must return bytes, str, list, tuple, or None")
-    return [_record_bytes(item) for item in result]
+    return [TxtRecord.to_bytes(item) for item in result]

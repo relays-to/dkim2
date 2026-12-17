@@ -1,177 +1,227 @@
 import hashlib
 import re
 
-_UNFOLD = re.compile(rb"\r?\n([ \t])")
-_WSP_RUN = re.compile(rb"[ \t]+")
-_FIELD_START = re.compile(rb"[^\s:]+[ \t]*:")
-_LINE_TERMINATOR = re.compile(rb"\r\n|\n|\r")
-_IGNORED_NAMES = {
-    b"apparently-to",
-    b"arc-authentication-results",
-    b"arc-message-signature",
-    b"arc-seal",
-    b"authentication-results",
-    b"delivered-to",
-    b"dkim-signature",
-    b"dkim2-signature",
-    b"dl-expansion-history",
-    b"message-instance",
-    b"original-recipient",
-    b"received",
-    b"return-path",
-    b"sio-label-history",
-    b"x400-received",
-    b"x400-trace",
-}
-_IGNORED_PREFIXES = (b"x-", b"received-")
-HASH_ALGORITHMS = {"sha512": hashlib.sha512}
+
+class MessageCanonicalizer:
+    UNFOLD_PATTERN = re.compile(rb"\r?\n([ \t])")
+    WHITESPACE_RUN_PATTERN = re.compile(rb"[ \t]+")
+    FIELD_START_PATTERN = re.compile(rb"[^\s:]+[ \t]*:")
+    LINE_TERMINATOR_PATTERN = re.compile(rb"\r\n|\n|\r")
+    IGNORED_NAMES = {
+        b"apparently-to",
+        b"arc-authentication-results",
+        b"arc-message-signature",
+        b"arc-seal",
+        b"authentication-results",
+        b"delivered-to",
+        b"dkim-signature",
+        b"dkim2-signature",
+        b"dl-expansion-history",
+        b"message-instance",
+        b"original-recipient",
+        b"received",
+        b"return-path",
+        b"sio-label-history",
+        b"x400-received",
+        b"x400-trace",
+    }
+    IGNORED_PREFIXES = (b"x-", b"received-")
+    HASH_ALGORITHMS = {"sha512": hashlib.sha512}
+
+    @classmethod
+    def parse_message(cls, raw: bytes) -> tuple[list[bytes], bytes]:
+        if raw.startswith(b"\r\n"):
+            return [], raw[2:]
+        if raw.startswith((b"\n", b"\r")):
+            return [], raw[1:]
+        header_block = raw
+        body = b""
+        for match in cls.LINE_TERMINATOR_PATTERN.finditer(raw):
+            line_end = match.end()
+            if raw.startswith(b"\r\n", line_end):
+                next_end = line_end + 2
+            elif raw[line_end : line_end + 1] in (b"\n", b"\r"):
+                next_end = line_end + 1
+            else:
+                continue
+            header_block = raw[: match.start()]
+            body = raw[next_end:]
+            break
+        fields: list[bytes] = []
+        field_start: int | None = None
+        field_end = 0
+        position = 0
+        for match in cls.LINE_TERMINATOR_PATTERN.finditer(header_block):
+            line = header_block[position : match.start()]
+            if line and line[0] in (0x20, 0x09) and field_start is not None:
+                field_end = match.start()
+            elif line:
+                if field_start is not None:
+                    fields.append(header_block[field_start:field_end])
+                field_start = position
+                field_end = match.start()
+            position = match.end()
+        if position < len(header_block):
+            line = header_block[position:]
+            if line and line[0] in (0x20, 0x09) and field_start is not None:
+                field_end = len(header_block)
+            elif line:
+                if field_start is not None:
+                    fields.append(header_block[field_start:field_end])
+                field_start = position
+                field_end = len(header_block)
+        if field_start is not None:
+            fields.append(header_block[field_start:field_end])
+        return fields, body
+
+    @classmethod
+    def has_malformed_header_field(cls, field: bytes) -> bool:
+        return cls.FIELD_START_PATTERN.match(field) is None
+
+    @classmethod
+    def has_malformed_header(cls, headers: list[bytes]) -> bool:
+        return any(cls.has_malformed_header_field(field) for field in headers)
+
+    @classmethod
+    def get_header_name(cls, field: bytes) -> bytes:
+        colon = field.find(b":")
+        name = field[:colon] if colon != -1 else field
+        return name.strip(b" \t").lower()
+
+    @classmethod
+    def is_header_hashed(cls, name: bytes) -> bool:
+        return name not in cls.IGNORED_NAMES and not name.startswith(
+            cls.IGNORED_PREFIXES
+        )
+
+    @classmethod
+    def canonicalize_header_field(cls, raw: bytes) -> bytes:
+        unfolded = cls.UNFOLD_PATTERN.sub(rb"\1", raw)
+        colon = unfolded.find(b":")
+        if colon == -1:
+            name, value = unfolded, b""
+        else:
+            name, value = unfolded[:colon], unfolded[colon + 1 :]
+        name = cls.WHITESPACE_RUN_PATTERN.sub(b" ", name).strip(b" \t").lower()
+        value = (
+            cls.WHITESPACE_RUN_PATTERN.sub(b" ", value).rstrip(b" \t").lstrip(b" \t")
+        )
+        return name + b":" + value
+
+    @classmethod
+    def calculate_hash(cls, data: bytes, algorithm: str = "sha512") -> bytes:
+        try:
+            return cls.HASH_ALGORITHMS[algorithm](data).digest()
+        except KeyError as exc:
+            raise ValueError(f"unsupported hash algorithm: {algorithm}") from exc
+
+    @classmethod
+    def calculate_header_hash(
+        cls, headers: list[bytes], algorithm: str = "sha512"
+    ) -> bytes:
+        included: list[tuple[bytes, bytes]] = []
+        for raw in headers:
+            name = cls.get_header_name(raw)
+            if not cls.is_header_hashed(name):
+                continue
+            included.append((name, cls.canonicalize_header_field(raw)))
+        included.reverse()
+        included.sort(key=lambda item: item[0])
+        data = b"".join(field + b"\r\n" for _, field in included)
+        return cls.calculate_hash(data, algorithm)
+
+    @classmethod
+    def calculate_body_hash(cls, body: bytes, algorithm: str = "sha512") -> bytes:
+        end = len(body)
+        while end >= 2 and body[end - 2 : end] == b"\r\n":
+            end -= 2
+        return cls.calculate_hash(body[:end] + b"\r\n", algorithm)
+
+    @classmethod
+    def convert_to_bytes(cls, raw: bytes | str) -> bytes:
+        return (
+            raw.encode("utf-8", errors="surrogateescape")
+            if isinstance(raw, str)
+            else raw
+        )
+
+    @classmethod
+    def canonicalize_signature_header(cls, raw: bytes | str) -> bytes:
+        unfolded = cls.UNFOLD_PATTERN.sub(rb"\1", cls.convert_to_bytes(raw))
+        colon = unfolded.find(b":")
+        if colon == -1:
+            name, value = unfolded, b""
+        else:
+            name, value = unfolded[:colon], unfolded[colon + 1 :]
+        name = name.strip(b" \t\r\n").lower()
+        value = re.sub(rb"[ \t\r\n]+", b"", value)
+        return name + b":" + value + b"\r\n"
+
+    @classmethod
+    def blank_signature_values(cls, raw: bytes | str) -> bytes:
+        raw_bytes = cls.convert_to_bytes(raw)
+        colon = raw_bytes.find(b":")
+        prefix = raw_bytes[: colon + 1] if colon != -1 else b""
+        rest = raw_bytes[colon + 1 :] if colon != -1 else raw_bytes
+        segments = rest.split(b";")
+        for index, segment in enumerate(segments):
+            name, separator, value = segment.partition(b"=")
+            if not separator or name.strip(b" \t\r\n") != b"s":
+                continue
+            pieces = re.split(rb"([,|])", value)
+            segments[index] = (
+                name
+                + b"="
+                + b"".join(
+                    piece
+                    if piece in (b",", b"|")
+                    else (
+                        b":".join(piece.split(b":", 2)[:2]) + b":"
+                        if piece.count(b":") >= 2
+                        else piece
+                    )
+                    for piece in pieces
+                )
+            )
+            break
+        return prefix + b";".join(segments)
 
 
 def parse_message(raw: bytes) -> tuple[list[bytes], bytes]:
-    if raw.startswith(b"\r\n"):
-        return [], raw[2:]
-    if raw.startswith((b"\n", b"\r")):
-        return [], raw[1:]
-    header_block = raw
-    body = b""
-    for match in _LINE_TERMINATOR.finditer(raw):
-        line_end = match.end()
-        if raw.startswith(b"\r\n", line_end):
-            next_end = line_end + 2
-        elif raw[line_end : line_end + 1] in (b"\n", b"\r"):
-            next_end = line_end + 1
-        else:
-            continue
-        header_block = raw[: match.start()]
-        body = raw[next_end:]
-        break
-    fields: list[bytes] = []
-    field_start: int | None = None
-    field_end = 0
-    position = 0
-    for match in _LINE_TERMINATOR.finditer(header_block):
-        line = header_block[position : match.start()]
-        if line and line[0] in (0x20, 0x09) and field_start is not None:
-            field_end = match.start()
-        elif line:
-            if field_start is not None:
-                fields.append(header_block[field_start:field_end])
-            field_start = position
-            field_end = match.start()
-        position = match.end()
-    if position < len(header_block):
-        line = header_block[position:]
-        if line and line[0] in (0x20, 0x09) and field_start is not None:
-            field_end = len(header_block)
-        elif line:
-            if field_start is not None:
-                fields.append(header_block[field_start:field_end])
-            field_start = position
-            field_end = len(header_block)
-    if field_start is not None:
-        fields.append(header_block[field_start:field_end])
-    return fields, body
+    return MessageCanonicalizer.parse_message(raw)
 
 
-def malformed_header_field(field: bytes) -> bool:
-    return _FIELD_START.match(field) is None
+def has_malformed_header_field(field: bytes) -> bool:
+    return MessageCanonicalizer.has_malformed_header_field(field)
 
 
-def malformed_header(headers: list[bytes]) -> bool:
-    return any(malformed_header_field(field) for field in headers)
+def has_malformed_header(headers: list[bytes]) -> bool:
+    return MessageCanonicalizer.has_malformed_header(headers)
 
 
-def header_name(field: bytes) -> bytes:
-    colon = field.find(b":")
-    name = field[:colon] if colon != -1 else field
-    return name.strip(b" \t").lower()
+def get_header_name(field: bytes) -> bytes:
+    return MessageCanonicalizer.get_header_name(field)
 
 
-def should_exclude_header(name: bytes) -> bool:
-    return name in _IGNORED_NAMES or name.startswith(_IGNORED_PREFIXES)
+def is_header_hashed(name: bytes) -> bool:
+    return MessageCanonicalizer.is_header_hashed(name)
 
 
 def canonicalize_header_field(raw: bytes) -> bytes:
-    unfolded = _UNFOLD.sub(rb"\1", raw)
-    colon = unfolded.find(b":")
-    if colon == -1:
-        name, value = unfolded, b""
-    else:
-        name, value = unfolded[:colon], unfolded[colon + 1 :]
-    name = _WSP_RUN.sub(b" ", name).strip(b" \t").lower()
-    value = _WSP_RUN.sub(b" ", value).rstrip(b" \t").lstrip(b" \t")
-    return name + b":" + value
+    return MessageCanonicalizer.canonicalize_header_field(raw)
 
 
-def hash_bytes(data: bytes, algorithm: str = "sha512") -> bytes:
-    try:
-        return HASH_ALGORITHMS[algorithm](data).digest()
-    except KeyError as exc:
-        raise ValueError(f"unsupported hash algorithm: {algorithm}") from exc
+def calculate_header_hash(headers: list[bytes], algorithm: str = "sha512") -> bytes:
+    return MessageCanonicalizer.calculate_header_hash(headers, algorithm)
 
 
-def compute_header_hash(headers: list[bytes], algorithm: str = "sha512") -> bytes:
-    included: list[tuple[bytes, bytes]] = []
-    for raw in headers:
-        name = header_name(raw)
-        if should_exclude_header(name):
-            continue
-        included.append((name, canonicalize_header_field(raw)))
-    included.reverse()
-    included.sort(key=lambda item: item[0])
-    data = b"".join(field + b"\r\n" for _, field in included)
-    return hash_bytes(data, algorithm)
-
-
-def compute_body_hash(body: bytes, algorithm: str = "sha512") -> bytes:
-    end = len(body)
-    while end >= 2 and body[end - 2 : end] == b"\r\n":
-        end -= 2
-    return hash_bytes(body[:end] + b"\r\n", algorithm)
-
-
-def _as_bytes(raw: bytes | str) -> bytes:
-    return (
-        raw.encode("utf-8", errors="surrogateescape") if isinstance(raw, str) else raw
-    )
+def calculate_body_hash(body: bytes, algorithm: str = "sha512") -> bytes:
+    return MessageCanonicalizer.calculate_body_hash(body, algorithm)
 
 
 def canonicalize_signature_header(raw: bytes | str) -> bytes:
-    unfolded = _UNFOLD.sub(rb"\1", _as_bytes(raw))
-    colon = unfolded.find(b":")
-    if colon == -1:
-        name, value = unfolded, b""
-    else:
-        name, value = unfolded[:colon], unfolded[colon + 1 :]
-    name = name.strip(b" \t\r\n").lower()
-    value = re.sub(rb"[ \t\r\n]+", b"", value)
-    return name + b":" + value + b"\r\n"
+    return MessageCanonicalizer.canonicalize_signature_header(raw)
 
 
 def blank_signature_values(raw: bytes | str) -> bytes:
-    raw_bytes = _as_bytes(raw)
-    colon = raw_bytes.find(b":")
-    prefix = raw_bytes[: colon + 1] if colon != -1 else b""
-    rest = raw_bytes[colon + 1 :] if colon != -1 else raw_bytes
-    segments = rest.split(b";")
-    for index, segment in enumerate(segments):
-        name, separator, value = segment.partition(b"=")
-        if not separator or name.strip(b" \t\r\n") != b"s":
-            continue
-        pieces = re.split(rb"([,|])", value)
-        segments[index] = (
-            name
-            + b"="
-            + b"".join(
-                piece
-                if piece in (b",", b"|")
-                else (
-                    b":".join(piece.split(b":", 2)[:2]) + b":"
-                    if piece.count(b":") >= 2
-                    else piece
-                )
-                for piece in pieces
-            )
-        )
-        break
-    return prefix + b";".join(segments)
+    return MessageCanonicalizer.blank_signature_values(raw)
