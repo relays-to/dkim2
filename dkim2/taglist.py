@@ -126,7 +126,7 @@ def get_default_logger() -> logging.Logger:
     return logger
 
 
-def get_linesep(msg: bytes) -> bytes:
-    if msg[-2:] != b"\r\n" and msg[-1:] == b"\n":
+def get_linesep(message: bytes) -> bytes:
+    if message[-2:] != b"\r\n" and message[-1:] == b"\n":
         return b"\n"
     return b"\r\n"

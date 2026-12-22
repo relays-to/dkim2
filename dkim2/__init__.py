@@ -14,7 +14,13 @@ from .canonicalization import (
     parse_message,
 )
 from .dns import TxtRecord, get_txt, get_txt_records, lookup_txt_records
-from .domains import DomainName, EnvelopePath, FromMailbox, MailboxAddress
+from .domains import (
+    DomainName,
+    EnvelopePath,
+    FromMailbox,
+    FromMailboxStatus,
+    MailboxAddress,
+)
 from .exceptions import (
     AuthresNotFoundError,
     DKIMException,
@@ -39,10 +45,13 @@ from .exceptions import (
 from .keys import (
     AlgorithmStatus,
     DnsJsonKeySource,
+    HashAlgorithm,
     KeyLoader,
     KeyPolicy,
     KeyRecord,
     KeyRecordSet,
+    KeyType,
+    SignatureAlgorithm,
     SignatureCipher,
     classify_hash_algorithm,
     classify_signature_algorithm,
@@ -59,6 +68,7 @@ from .recipes import (
     RecipeCodec,
     RecipeDocument,
     RecipeReconstructor,
+    RecipeStepKind,
     build_recipe,
     decode_recipes,
     encode_recipe,
@@ -70,6 +80,7 @@ from .taglist import TagList, get_default_logger, get_linesep, parse_tag_value
 from .verification import (
     ParseErrorCode,
     PolicyState,
+    VerificationParseError,
     VerificationPolicy,
     VerificationStatus,
     Verifier,
@@ -113,6 +124,8 @@ __all__ = [
     "DuplicateTag",
     "EnvelopePath",
     "FromMailbox",
+    "FromMailboxStatus",
+    "HashAlgorithm",
     "InternalError",
     "InvalidRecipeComplexityError",
     "InvalidRecipeJsonError",
@@ -125,6 +138,7 @@ __all__ = [
     "KeyRecord",
     "KeyRecordError",
     "KeyRecordSet",
+    "KeyType",
     "MailboxAddress",
     "MessageCanonicalizer",
     "MessageFormatError",
@@ -138,13 +152,16 @@ __all__ = [
     "RecipeDocument",
     "RecipeError",
     "RecipeReconstructor",
+    "RecipeStepKind",
     "Relaxed",
+    "SignatureAlgorithm",
     "SignatureCipher",
     "Simple",
     "TagList",
     "TxtRecord",
     "UnknownKeyTypeError",
     "ValidationError",
+    "VerificationParseError",
     "VerificationPolicy",
     "VerificationStatus",
     "Verifier",

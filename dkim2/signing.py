@@ -22,7 +22,9 @@ from .exceptions import (
 )
 from .keys import (
     AlgorithmStatus,
+    HashAlgorithm,
     KeyPolicy,
+    SignatureAlgorithm,
     classify_signature_algorithm,
     load_private_key,
     sign_data,
@@ -51,7 +53,7 @@ class MessageSigner:
         return text.strip()
 
     @staticmethod
-    def normalize_linesep(value: bytes | str) -> bytes:
+    def clean_line_separator(value: bytes | str) -> bytes:
         if isinstance(value, bytes):
             result = value
         elif isinstance(value, str):
@@ -66,20 +68,36 @@ class MessageSigner:
         return result
 
     @classmethod
-    def normalize_algorithm(cls, value: bytes | str | None) -> str | None:
+    def clean_signature_algorithm(
+        cls, value: bytes | str | None
+    ) -> SignatureAlgorithm | None:
         if value is None:
             return None
         algorithm = cls.to_text(value, name="signature_algorithm")
         match classify_signature_algorithm(algorithm):
             case AlgorithmStatus.OK:
-                return algorithm
+                return SignatureAlgorithm(algorithm)
             case _:
                 raise ParameterError(f"unsupported signature algorithm: {algorithm}")
 
     @classmethod
-    def normalize_hash_algorithms(cls, value: object) -> list[str]:
+    def parse_domain(
+        cls,
+        value: bytes | str,
+        *,
+        name: str,
+        allow_trailing_dot: bool = True,
+    ) -> str:
+        text = cls.to_text(value, name=name)
+        try:
+            return DomainName.parse(text, allow_trailing_dot=allow_trailing_dot)
+        except ValueError as exc:
+            raise ParameterError(f"invalid {name}: {text}") from exc
+
+    @classmethod
+    def clean_hash_algorithms(cls, value: object) -> list[str]:
         if value is None:
-            return ["sha512"]
+            return [HashAlgorithm.SHA512]
         if isinstance(value, (bytes, str)):
             raw_items = [value]
         else:
@@ -97,7 +115,7 @@ class MessageSigner:
         return algorithms
 
     @classmethod
-    def normalize_flags(cls, value: object) -> list[str]:
+    def clean_flags(cls, value: object) -> list[str]:
         if value is None:
             return []
         if isinstance(value, (bytes, str)):
@@ -115,7 +133,7 @@ class MessageSigner:
         return flags
 
     @classmethod
-    def normalize_recipients(
+    def clean_recipients(
         cls, value: object, *, default: list[str] | None = None
     ) -> list[str]:
         if value is None:
@@ -137,11 +155,11 @@ class MessageSigner:
         return paths
 
     @staticmethod
-    def base64_text(value: bytes) -> str:
+    def encode_base64(value: bytes) -> str:
         return base64.b64encode(value).decode("ascii")
 
     @staticmethod
-    def field_number(raw: bytes, tag: str) -> int:
+    def get_field_number(raw: bytes, tag: str) -> int:
         value = TagList.get_loose_value(raw, tag)
         if value is None:
             raise ValidationError(f"existing DKIM2 header is missing {tag}=")
@@ -157,15 +175,15 @@ class MessageSigner:
     def extract_dkim2_fields(
         headers: list[bytes],
     ) -> tuple[list[bytes], list[bytes]]:
-        mi_headers: list[bytes] = []
-        sig_headers: list[bytes] = []
+        message_instance_headers: list[bytes] = []
+        signature_headers: list[bytes] = []
         for raw in headers:
             name = get_header_name(raw)
             if name == b"message-instance":
-                mi_headers.append(raw)
+                message_instance_headers.append(raw)
             elif name == b"dkim2-signature":
-                sig_headers.append(raw)
-        return mi_headers, sig_headers
+                signature_headers.append(raw)
+        return message_instance_headers, signature_headers
 
     @staticmethod
     def fold_base64(value: str, line_separator: str, width: int = 64) -> str:
@@ -231,8 +249,8 @@ class MessageSigner:
     @staticmethod
     def build_signature_header(
         sequence: int,
-        mi_version: int,
-        timestamp: int,
+        message_instance_version: int,
+        timestamp_seconds: int,
         domain: str,
         chain_tags: list[str],
         selector: str,
@@ -243,8 +261,8 @@ class MessageSigner:
     ) -> str:
         tags = [
             f"i={sequence}",
-            f"m={mi_version}",
-            f"t={timestamp}",
+            f"m={message_instance_version}",
+            f"t={timestamp_seconds}",
             f"d={domain}",
             *chain_tags,
             f"s={selector}:{algorithm}:{signature_value}",
@@ -256,13 +274,13 @@ class MessageSigner:
         return "DKIM2-Signature: " + "; ".join(tags) + ";"
 
     @classmethod
-    def message_instance_hash_value(
+    def calculate_message_instance_hash_value(
         cls, content_headers: list[bytes], body: bytes, algorithms: list[str]
     ) -> str:
         body_hashes = {alg: calculate_body_hash(body, alg) for alg in algorithms}
         return ",".join(
-            f"{alg}:{cls.base64_text(calculate_header_hash(content_headers, alg))}:"
-            f"{cls.base64_text(body_hashes[alg])}"
+            f"{alg}:{cls.encode_base64(calculate_header_hash(content_headers, alg))}:"
+            f"{cls.encode_base64(body_hashes[alg])}"
             for alg in algorithms
         )
 
@@ -313,7 +331,7 @@ def sign(
     previous_message: bytes | None = None,
     minkey: int = KeyPolicy.MIN_RSA_BITS,
     skip_timestamp_check: bool = False,
-    allow_nd_handoff: bool = False,
+    allow_next_domain_handoff: bool = False,
 ) -> bytes:
     MessageSigner.reject_unsupported_arguments(
         identity, canonicalize, include_headers, length, tlsrpt
@@ -322,38 +340,29 @@ def sign(
     headers, body = parse_message(raw)
     if has_malformed_header(headers):
         raise MessageFormatError("malformed header field")
-    selector_raw = MessageSigner.to_text(selector, name="selector")
-    if selector_raw.endswith("."):
-        raise ParameterError(f"invalid selector: {selector_raw}")
-    selector_text = DomainName.clean(selector_raw)
-    if not DomainName.is_valid(selector_text, allow_trailing_dot=False):
-        raise ParameterError(f"invalid selector: {selector_text}")
-    domain_name = DomainName.clean(MessageSigner.to_text(domain, name="domain"))
-    if not DomainName.is_valid(domain_name):
-        raise ParameterError(f"invalid signing domain: {domain_name}")
-    algorithm_hint = MessageSigner.normalize_algorithm(signature_algorithm)
-    hash_algorithms_list = MessageSigner.normalize_hash_algorithms(hash_algorithms)
-    line_separator = MessageSigner.normalize_linesep(linesep)
+    selector_text = MessageSigner.parse_domain(
+        selector, name="selector", allow_trailing_dot=False
+    )
+    domain_name = MessageSigner.parse_domain(domain, name="signing domain")
+    algorithm_hint = MessageSigner.clean_signature_algorithm(signature_algorithm)
+    hash_algorithms_list = MessageSigner.clean_hash_algorithms(hash_algorithms)
+    line_separator = MessageSigner.clean_line_separator(linesep)
     effective_min_bits = max(KeyPolicy.MIN_RSA_BITS, int(minkey))
     private_key, algorithm = load_private_key(privkey, algorithm_hint)
     if algorithm_hint is not None and algorithm != algorithm_hint:
         raise KeyFormatError("private key does not match signature_algorithm")
     match algorithm:
-        case "rsa-sha256":
+        case SignatureAlgorithm.RSA_SHA256:
             if private_key.key_size < effective_min_bits:
                 raise KeyFormatError(
                     f"RSA key must be at least {effective_min_bits} bits"
                 )
-        case _:
+        case SignatureAlgorithm.MLDSA44:
             pass
     next_domain_name: str | None = None
     if next_domain is not None:
-        next_domain_name = DomainName.clean(
-            MessageSigner.to_text(next_domain, name="next_domain")
-        )
-        if not DomainName.is_valid(next_domain_name):
-            raise ParameterError(f"invalid next_domain: {next_domain_name}")
-    normalized_flags = MessageSigner.normalize_flags(flags)
+        next_domain_name = MessageSigner.parse_domain(next_domain, name="next_domain")
+    cleaned_flags = MessageSigner.clean_flags(flags)
     nonce_text: str | None = None
     if nonce is not None:
         nonce_text = MessageSigner.to_text(nonce, name="nonce")
@@ -370,31 +379,35 @@ def sign(
     if next_domain_name is not None:
         recipient_paths: list[str] = []
     else:
-        recipient_paths = MessageSigner.normalize_recipients(
+        recipient_paths = MessageSigner.clean_recipients(
             recipients, default=default_recipients
         )
     if timestamp is None:
-        timestamp_value = int(time.time())
+        timestamp_seconds = int(time.time())
     else:
-        timestamp_value = int(timestamp)
-    if timestamp_value < 0:
+        timestamp_seconds = int(timestamp)
+    if timestamp_seconds < 0:
         raise ParameterError("timestamp must not be negative")
-    mi_headers, sig_headers = MessageSigner.extract_dkim2_fields(headers)
+    message_instance_headers, signature_headers = MessageSigner.extract_dkim2_fields(
+        headers
+    )
     content_headers = [
         field
         for field in headers
         if get_header_name(field) not in (b"message-instance", b"dkim2-signature")
     ]
-    existing_chain = bool(mi_headers or sig_headers)
-    new_mi: tuple[int, str] | None = None
+    existing_chain = bool(message_instance_headers or signature_headers)
+    new_message_instance: tuple[int, str] | None = None
     recipe: dict[str, Any] | None = None
     if previous_message is not None:
         previous_raw = bytes(previous_message)
         previous_headers, previous_body = parse_message(previous_raw)
         if has_malformed_header(previous_headers):
             raise MessageFormatError("malformed header field")
-        previous_mi, previous_sig = MessageSigner.extract_dkim2_fields(previous_headers)
-        if previous_mi or previous_sig:
+        previous_message_instance_headers, previous_signature_headers = (
+            MessageSigner.extract_dkim2_fields(previous_headers)
+        )
+        if previous_message_instance_headers or previous_signature_headers:
             if dnsfunc is None:
                 raise ValidationError(
                     "existing DKIM2 chain must be verified before signing"
@@ -405,16 +418,16 @@ def sign(
                 timeout=timeout,
                 minkey=effective_min_bits,
                 skip_timestamp_check=skip_timestamp_check,
-                accept_nd_domain=domain_name if allow_nd_handoff else None,
+                accept_next_domain=domain_name if allow_next_domain_handoff else None,
             )
             if not previous_result.ok:
                 raise ValidationError(
                     f"existing DKIM2 chain is not verified: "
                     f"{previous_result.status}: {previous_result.message}"
                 )
-            if sorted(mi_headers) != sorted(previous_mi) or sorted(
-                sig_headers
-            ) != sorted(previous_sig):
+            if sorted(message_instance_headers) != sorted(
+                previous_message_instance_headers
+            ) or sorted(signature_headers) != sorted(previous_signature_headers):
                 raise ValidationError("existing DKIM2 chain changed")
         elif existing_chain:
             raise ValidationError("existing DKIM2 chain changed")
@@ -429,32 +442,38 @@ def sign(
             content_headers,
             body,
         )
-        top_mi = (
+        top_message_instance = (
             max(
-                mi_headers,
-                key=lambda raw: MessageSigner.field_number(raw, "m"),
+                message_instance_headers,
+                key=lambda raw: MessageSigner.get_field_number(raw, "m"),
             )
-            if mi_headers
+            if message_instance_headers
             else None
         )
-        top_m = MessageSigner.field_number(top_mi, "m") if top_mi is not None else 0
-        hash_value = MessageSigner.message_instance_hash_value(
+        top_version = (
+            MessageSigner.get_field_number(top_message_instance, "m")
+            if top_message_instance is not None
+            else 0
+        )
+        hash_value = MessageSigner.calculate_message_instance_hash_value(
             content_headers, body, hash_algorithms_list
         )
         same_hashes = False
-        if top_mi is not None:
+        if top_message_instance is not None:
             try:
-                top_tags = TagList.parse_header(top_mi, lowercase_tags=True)
+                top_tags = TagList.parse_header(
+                    top_message_instance, lowercase_tags=True
+                )
                 same_hashes = TagList.strip_fws(
                     top_tags.get("h", "")
                 ) == TagList.strip_fws(hash_value)
             except ValueError, UnicodeDecodeError:
                 same_hashes = False
         if not same_hashes:
-            new_mi = (
-                top_m + 1,
+            new_message_instance = (
+                top_version + 1,
                 MessageSigner.build_message_instance_header(
-                    top_m + 1, hash_value, recipe
+                    top_version + 1, hash_value, recipe
                 ),
             )
     elif existing_chain:
@@ -468,104 +487,118 @@ def sign(
             timeout=timeout,
             minkey=effective_min_bits,
             skip_timestamp_check=skip_timestamp_check,
-            accept_nd_domain=domain_name if allow_nd_handoff else None,
+            accept_next_domain=domain_name if allow_next_domain_handoff else None,
         )
         if not existing_result.ok:
             raise ValidationError(
                 f"existing DKIM2 chain is not verified: "
                 f"{existing_result.status}: {existing_result.message}"
             )
-        if not mi_headers or not sig_headers:
+        if not message_instance_headers or not signature_headers:
             raise ValidationError("existing DKIM2 chain is incomplete")
     else:
-        hash_value = MessageSigner.message_instance_hash_value(
+        hash_value = MessageSigner.calculate_message_instance_hash_value(
             content_headers, body, hash_algorithms_list
         )
-        new_mi = (
+        new_message_instance = (
             1,
             MessageSigner.build_message_instance_header(1, hash_value, None),
         )
-    existing_mi_entries = sorted(
-        ((MessageSigner.field_number(raw_mi, "m"), raw_mi) for raw_mi in mi_headers),
-        key=lambda item: item[0],
-    )
-    existing_sig_entries = sorted(
+    existing_message_instance_entries = sorted(
         (
-            (MessageSigner.field_number(raw_sig, "i"), raw_sig)
-            for raw_sig in sig_headers
+            (
+                MessageSigner.get_field_number(raw_message_instance, "m"),
+                raw_message_instance,
+            )
+            for raw_message_instance in message_instance_headers
         ),
         key=lambda item: item[0],
     )
-    if new_mi is not None:
-        new_mi_version = new_mi[0]
-        mi_entries = [
-            *existing_mi_entries,
-            (new_mi_version, new_mi[1].encode("ascii")),
+    existing_signature_entries = sorted(
+        (
+            (MessageSigner.get_field_number(raw_signature, "i"), raw_signature)
+            for raw_signature in signature_headers
+        ),
+        key=lambda item: item[0],
+    )
+    if new_message_instance is not None:
+        new_message_instance_version = new_message_instance[0]
+        message_instance_entries = [
+            *existing_message_instance_entries,
+            (new_message_instance_version, new_message_instance[1].encode("ascii")),
         ]
     else:
-        if not existing_mi_entries:
+        if not existing_message_instance_entries:
             raise ValidationError("message has no Message-Instance header")
-        new_mi_version = existing_mi_entries[-1][0]
-        mi_entries = list(existing_mi_entries)
-    sequence = existing_sig_entries[-1][0] + 1 if existing_sig_entries else 1
+        new_message_instance_version = existing_message_instance_entries[-1][0]
+        message_instance_entries = list(existing_message_instance_entries)
+    sequence = (
+        existing_signature_entries[-1][0] + 1 if existing_signature_entries else 1
+    )
     if sequence == 1:
-        normalized_flags = [flag for flag in normalized_flags if flag != "exploded"]
+        cleaned_flags = [flag for flag in cleaned_flags if flag != "exploded"]
     elif (
         next_domain_name is None
         and len(recipient_paths) > 1
-        and "exploded" not in normalized_flags
+        and "exploded" not in cleaned_flags
     ):
-        normalized_flags.append("exploded")
+        cleaned_flags.append("exploded")
     if next_domain_name is not None:
         chain_tags = [f"nd={next_domain_name}"]
     else:
-        mf_b64 = MessageSigner.base64_text(
+        mail_from_base64 = MessageSigner.encode_base64(
             EnvelopePath.to_rfc5321(mail_from_text, allow_null=True).encode("utf-8")
         )
-        rt_b64 = ",".join(
-            MessageSigner.base64_text(path.encode("utf-8")) for path in recipient_paths
+        recipients_base64 = ",".join(
+            MessageSigner.encode_base64(path.encode("utf-8"))
+            for path in recipient_paths
         )
-        chain_tags = [f"mf={mf_b64}", f"rt={rt_b64}"]
+        chain_tags = [f"mf={mail_from_base64}", f"rt={recipients_base64}"]
     incomplete_header = MessageSigner.build_signature_header(
         sequence,
-        new_mi_version,
-        timestamp_value,
+        new_message_instance_version,
+        timestamp_seconds,
         domain_name,
         chain_tags,
         selector_text,
         algorithm,
         "",
         nonce_text,
-        normalized_flags,
+        cleaned_flags,
     )
     incomplete_bytes = incomplete_header.encode("ascii")
     signature_input = b"".join(
         canonicalize_signature_header(field)
         for field in [
-            *[raw_mi for _number, raw_mi in mi_entries],
-            *[raw_sig for _number, raw_sig in existing_sig_entries],
+            *[
+                raw_message_instance
+                for _number, raw_message_instance in message_instance_entries
+            ],
+            *[raw_signature for _number, raw_signature in existing_signature_entries],
             incomplete_bytes,
         ]
     )
     signature_bytes = sign_data(private_key, algorithm, signature_input)
-    signature_text = MessageSigner.base64_text(signature_bytes)
+    signature_text = MessageSigner.encode_base64(signature_bytes)
     complete_header = MessageSigner.build_signature_header(
         sequence,
-        new_mi_version,
-        timestamp_value,
+        new_message_instance_version,
+        timestamp_seconds,
         domain_name,
         chain_tags,
         selector_text,
         algorithm,
         signature_text,
         nonce_text,
-        normalized_flags,
+        cleaned_flags,
     )
     signature_output = MessageSigner.fold_header(complete_header, {"s"}, line_separator)
-    if new_mi is None:
+    if new_message_instance is None:
         return signature_output + line_separator
-    mi_output = MessageSigner.fold_header(new_mi[1], {"r"}, line_separator)
-    return signature_output + line_separator + mi_output + line_separator
+    message_instance_output = MessageSigner.fold_header(
+        new_message_instance[1], {"r"}, line_separator
+    )
+    return signature_output + line_separator + message_instance_output + line_separator
 
 
 class DKIM2:
@@ -582,11 +615,11 @@ class DKIM2:
     ) -> None:
         self.logger = logger
         self.debug_content = debug_content
-        self.signature_algorithm = MessageSigner.normalize_algorithm(
+        self.signature_algorithm = MessageSigner.clean_signature_algorithm(
             signature_algorithm
         )
         self.minkey = max(KeyPolicy.MIN_RSA_BITS, int(minkey))
-        self.linesep = MessageSigner.normalize_linesep(linesep)
+        self.linesep = MessageSigner.clean_line_separator(linesep)
         self.timeout = timeout
         self.tlsrpt = tlsrpt
         self.set_message(message)
@@ -637,7 +670,7 @@ class DKIM2:
         timeout: float | None = None,
         previous_message: bytes | None = None,
         skip_timestamp_check: bool = False,
-        allow_nd_handoff: bool = False,
+        allow_next_domain_handoff: bool = False,
     ) -> bytes:
         if self.message is None:
             raise MessageFormatError("no message set")
@@ -671,7 +704,7 @@ class DKIM2:
             previous_message=previous_message,
             minkey=self.minkey,
             skip_timestamp_check=skip_timestamp_check,
-            allow_nd_handoff=allow_nd_handoff,
+            allow_next_domain_handoff=allow_next_domain_handoff,
         )
         self.set_signature_fields(result)
         self.domain = self.signature_fields.get(b"d", b"")

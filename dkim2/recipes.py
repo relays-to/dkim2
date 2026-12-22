@@ -3,6 +3,7 @@ import json
 import re
 from bisect import bisect_left
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 from .canonicalization import (
@@ -18,6 +19,12 @@ from .exceptions import (
 from .taglist import TagList
 
 
+class RecipeStepKind(StrEnum):
+    COPY = "c"
+    DATA = "d"
+    BASE64 = "u"
+
+
 @dataclass
 class RecipeDocument:
     headers: dict[str, list[dict[str, Any]]] | None = None
@@ -28,6 +35,7 @@ class RecipeDocument:
 class RecipeCodec:
     HEADER_NAME_PATTERN = re.compile(r"[!-9;-~]+")
     MAX_DEPTH = 8
+    STEP_KINDS = tuple(RecipeStepKind)
 
     @staticmethod
     def reject_json_value(value: str) -> None:
@@ -83,7 +91,7 @@ class RecipeCodec:
         cls, kind: str, value: Any, path: str, last_end: int
     ) -> None:
         match kind:
-            case "c":
+            case RecipeStepKind.COPY:
                 if (
                     not isinstance(value, list)
                     or len(value) != 2
@@ -97,7 +105,7 @@ class RecipeCodec:
                 if start < 1 or end < start or start <= last_end:
                     raise InvalidRecipeStepError(path)
                 return
-            case "d":
+            case RecipeStepKind.DATA:
                 if not isinstance(value, list) or not value:
                     raise InvalidRecipeStepError(path)
                 for item in value:
@@ -108,7 +116,7 @@ class RecipeCodec:
                     except UnicodeEncodeError as exc:
                         raise InvalidRecipeStepError(path) from exc
                 return
-            case "u":
+            case RecipeStepKind.BASE64:
                 if not isinstance(value, list) or not value:
                     raise InvalidRecipeStepError(path)
                 for item in value:
@@ -137,11 +145,11 @@ class RecipeCodec:
             if not isinstance(step, dict) or len(step) != 1:
                 raise InvalidRecipeStepError(step_path)
             kind, value = next(iter(step.items()))
-            if kind not in ("c", "d", "u"):
+            if kind not in cls.STEP_KINDS:
                 raise InvalidRecipeStepError(step_path)
             cls.validate_step_value(kind, value, step_path, last_end)
             match kind:
-                case "c":
+                case RecipeStepKind.COPY:
                     last_end = value[1]
                 case _:
                     pass
@@ -207,7 +215,7 @@ class RecipeReconstructor:
             kind = next(iter(step))
             value = step[kind]
             match kind:
-                case "c":
+                case RecipeStepKind.COPY:
                     start, end = value
                     if (
                         start < 1
@@ -218,13 +226,15 @@ class RecipeReconstructor:
                         raise InvalidRecipeStepError(f"{path}[{index}]")
                     last_end = end
                     emitted.extend(source[start - 1 : end])
-                case "d":
+                case RecipeStepKind.DATA:
                     emitted.extend(prefix + item.encode("utf-8") for item in value)
-                case _:
+                case RecipeStepKind.BASE64:
                     emitted.extend(
                         prefix + TagList.decode_base64(item, allow_fws=False)
                         for item in value
                     )
+                case _:
+                    raise InvalidRecipeStepError(f"{path}[{index}]")
         return emitted
 
     @classmethod
@@ -274,9 +284,9 @@ class RecipeBuilder:
             if b"\r" in value or b"\n" in value:
                 raise InvalidRecipeJsonError("recipe literal contains CR or LF")
             try:
-                kind, item = "d", value.decode("utf-8")
+                kind, item = RecipeStepKind.DATA, value.decode("utf-8")
             except UnicodeDecodeError:
-                kind = "u"
+                kind = RecipeStepKind.BASE64
                 item = base64.b64encode(value).decode("ascii")
             if steps and kind in steps[-1]:
                 steps[-1][kind].append(item)
@@ -318,10 +328,14 @@ class RecipeBuilder:
                 pending.append(cls.get_header_value(item) if header else item)
                 continue
             flush_pending()
-            if steps and "c" in steps[-1] and steps[-1]["c"][1] == match:
-                steps[-1]["c"][1] = match + 1
+            if (
+                steps
+                and RecipeStepKind.COPY in steps[-1]
+                and steps[-1][RecipeStepKind.COPY][1] == match
+            ):
+                steps[-1][RecipeStepKind.COPY][1] = match + 1
             else:
-                steps.append({"c": [match + 1, match + 1]})
+                steps.append({RecipeStepKind.COPY: [match + 1, match + 1]})
             minimum = match + 1
         flush_pending()
         return steps

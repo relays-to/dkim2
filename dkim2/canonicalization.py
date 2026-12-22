@@ -1,6 +1,8 @@
 import hashlib
 import re
 
+from .keys import HashAlgorithm
+
 
 class MessageCanonicalizer:
     UNFOLD_PATTERN = re.compile(rb"\r?\n([ \t])")
@@ -26,7 +28,7 @@ class MessageCanonicalizer:
         b"x400-trace",
     }
     IGNORED_PREFIXES = (b"x-", b"received-")
-    HASH_ALGORITHMS = {"sha512": hashlib.sha512}
+    HASH_ALGORITHMS = {HashAlgorithm.SHA512: hashlib.sha512}
 
     @classmethod
     def parse_message(cls, raw: bytes) -> tuple[list[bytes], bytes]:
@@ -109,7 +111,9 @@ class MessageCanonicalizer:
         return name + b":" + value
 
     @classmethod
-    def calculate_hash(cls, data: bytes, algorithm: str = "sha512") -> bytes:
+    def calculate_hash(
+        cls, data: bytes, algorithm: str = HashAlgorithm.SHA512
+    ) -> bytes:
         try:
             return cls.HASH_ALGORITHMS[algorithm](data).digest()
         except KeyError as exc:
@@ -117,7 +121,7 @@ class MessageCanonicalizer:
 
     @classmethod
     def calculate_header_hash(
-        cls, headers: list[bytes], algorithm: str = "sha512"
+        cls, headers: list[bytes], algorithm: str = HashAlgorithm.SHA512
     ) -> bytes:
         included: list[tuple[bytes, bytes]] = []
         for raw in headers:
@@ -131,7 +135,9 @@ class MessageCanonicalizer:
         return cls.calculate_hash(data, algorithm)
 
     @classmethod
-    def calculate_body_hash(cls, body: bytes, algorithm: str = "sha512") -> bytes:
+    def calculate_body_hash(
+        cls, body: bytes, algorithm: str = HashAlgorithm.SHA512
+    ) -> bytes:
         end = len(body)
         while end >= 2 and body[end - 2 : end] == b"\r\n":
             end -= 2
@@ -211,11 +217,13 @@ def canonicalize_header_field(raw: bytes) -> bytes:
     return MessageCanonicalizer.canonicalize_header_field(raw)
 
 
-def calculate_header_hash(headers: list[bytes], algorithm: str = "sha512") -> bytes:
+def calculate_header_hash(
+    headers: list[bytes], algorithm: str = HashAlgorithm.SHA512
+) -> bytes:
     return MessageCanonicalizer.calculate_header_hash(headers, algorithm)
 
 
-def calculate_body_hash(body: bytes, algorithm: str = "sha512") -> bytes:
+def calculate_body_hash(body: bytes, algorithm: str = HashAlgorithm.SHA512) -> bytes:
     return MessageCanonicalizer.calculate_body_hash(body, algorithm)
 
 

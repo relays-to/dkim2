@@ -29,18 +29,32 @@ class AlgorithmStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
+class SignatureAlgorithm(StrEnum):
+    RSA_SHA256 = "rsa-sha256"
+    MLDSA44 = "mldsa44"
+
+
+class HashAlgorithm(StrEnum):
+    SHA512 = "sha512"
+
+
+class KeyType(StrEnum):
+    RSA = "rsa"
+    MLDSA44 = "mldsa44"
+
+
 class KeyPolicy:
     MIN_RSA_BITS = 3072
     REQUIRED_RSA_EXPONENT = 65537
     MLDSA_CONTEXT = b"DKIM2"
     SIGNATURE_ALGORITHMS = {
-        "rsa-sha256": "rsa",
-        "mldsa44": "mldsa44",
+        SignatureAlgorithm.RSA_SHA256: KeyType.RSA,
+        SignatureAlgorithm.MLDSA44: KeyType.MLDSA44,
     }
     WEAK_SIGNATURE_ALGORITHMS = {"rsa-sha1", "rsa-md5"}
     WEAK_HASH_ALGORITHMS = {"sha1", "md5", "md4", "md2", "sha0"}
-    SUPPORTED_HASH_ALGORITHMS = ("sha512",)
-    KEY_TYPES = ("rsa", "mldsa44")
+    SUPPORTED_HASH_ALGORITHMS = (HashAlgorithm.SHA512,)
+    KEY_TYPES = (KeyType.RSA, KeyType.MLDSA44)
 
     @classmethod
     def classify_hash(cls, algorithm: str) -> AlgorithmStatus:
@@ -90,7 +104,7 @@ class KeyRecord:
     @classmethod
     def parse_public(
         cls, txt: str, *, min_bits: int = KeyPolicy.MIN_RSA_BITS
-    ) -> tuple[Any, int, str]:
+    ) -> tuple[Any, int, KeyType]:
         try:
             tags = cls.parse(txt)
         except ValueError as exc:
@@ -100,7 +114,7 @@ class KeyRecord:
         encoded = TagList.strip_fws(tags["p"])
         if encoded == "":
             raise KeyRecordError("has been revoked")
-        key_type = tags.get("k", "rsa")
+        key_type = tags.get("k", KeyType.RSA)
         if key_type not in KeyPolicy.KEY_TYPES:
             raise KeyRecordError("algorithm mismatch")
         try:
@@ -108,7 +122,7 @@ class KeyRecord:
         except ValueError as exc:
             raise KeyRecordError("has a syntax error") from exc
         match key_type:
-            case "mldsa44":
+            case KeyType.MLDSA44:
                 if mldsa is None:
                     raise KeyRecordError("is unavailable")
                 if len(raw) != 1312:
@@ -117,7 +131,7 @@ class KeyRecord:
                     key = mldsa.MLDSA44PublicKey.from_public_bytes(raw)
                 except ValueError as exc:
                     raise KeyRecordError("is malformed") from exc
-                return key, 1312 * 8, "mldsa44"
+                return key, 1312 * 8, KeyType.MLDSA44
             case _:
                 try:
                     key = serialization.load_der_public_key(raw)
@@ -129,7 +143,7 @@ class KeyRecord:
                     raise KeyRecordError("too short")
                 if key.public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
                     raise KeyRecordError("is malformed")
-                return key, key.key_size, "rsa"
+                return key, key.key_size, KeyType.RSA
 
 
 class KeyRecordSet:
@@ -143,13 +157,15 @@ class KeyRecordSet:
             if KeyRecord.get_version(record.decode("latin-1")) in (None, "DKIM1")
         ]
 
-    def single(self) -> bytes | None:
+    def get_single(self) -> bytes:
         filtered = self.filter()
-        if not filtered:
-            return None
-        if len(filtered) > 1:
-            raise KeyRecordError("has multiple records")
-        return filtered[0]
+        match len(filtered):
+            case 0:
+                raise KeyError("No key record")
+            case 1:
+                return filtered[0]
+            case _:
+                raise KeyRecordError("has multiple records")
 
 
 class DnsJsonKeySource:
@@ -192,15 +208,19 @@ class DnsJsonKeySource:
 
 class KeyLoader:
     @classmethod
-    def validate_rsa_private_key(cls, key: rsa.RSAPrivateKey) -> tuple[Any, str]:
+    def validate_rsa_private_key(
+        cls, key: rsa.RSAPrivateKey
+    ) -> tuple[Any, SignatureAlgorithm]:
         if key.key_size < KeyPolicy.MIN_RSA_BITS:
             raise KeyFormatError("RSA key must be at least 3072 bits")
         if key.public_key().public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
             raise KeyFormatError("RSA public exponent must be 65537")
-        return key, "rsa-sha256"
+        return key, SignatureAlgorithm.RSA_SHA256
 
     @classmethod
-    def load(cls, data: object, algorithm_hint: str | None = None) -> tuple[Any, str]:
+    def load(
+        cls, data: object, algorithm_hint: str | None = None
+    ) -> tuple[Any, SignatureAlgorithm]:
         if algorithm_hint is not None and algorithm_hint not in (
             KeyPolicy.SIGNATURE_ALGORITHMS
         ):
@@ -220,7 +240,7 @@ class KeyLoader:
         if isinstance(loaded, rsa.RSAPrivateKey):
             return cls.validate_rsa_private_key(loaded)
         if mldsa is not None and isinstance(loaded, mldsa.MLDSA44PrivateKey):
-            return loaded, "mldsa44"
+            return loaded, SignatureAlgorithm.MLDSA44
         if loaded is not None:
             raise KeyFormatError("could not load private key")
         seed: bytes | None = None
@@ -236,19 +256,22 @@ class KeyLoader:
         if seed is None or len(seed) != 32:
             raise KeyFormatError("could not load private key")
         match algorithm_hint:
-            case "rsa-sha256":
+            case SignatureAlgorithm.RSA_SHA256:
                 raise KeyFormatError("RSA private key must be PEM or DER")
-            case "mldsa44":
+            case SignatureAlgorithm.MLDSA44:
                 if mldsa is None:
                     raise KeyFormatError("ML-DSA-44 is not available")
-                return mldsa.MLDSA44PrivateKey.from_seed_bytes(seed), "mldsa44"
+                return (
+                    mldsa.MLDSA44PrivateKey.from_seed_bytes(seed),
+                    SignatureAlgorithm.MLDSA44,
+                )
             case _:
                 raise KeyFormatError("could not load private key")
 
 
 class SignatureCipher:
     @classmethod
-    def rsa_sha256_parameters(cls, data: bytes) -> tuple[bytes, Any, Any]:
+    def get_rsa_sha256_parameters(cls, data: bytes) -> tuple[bytes, Any, Any]:
         return (
             hashlib.sha256(data).digest(),
             padding.PKCS1v15(),
@@ -258,9 +281,9 @@ class SignatureCipher:
     @classmethod
     def sign(cls, private_key: Any, algorithm: str, data: bytes) -> bytes:
         match algorithm:
-            case "rsa-sha256":
-                return private_key.sign(*cls.rsa_sha256_parameters(data))
-            case "mldsa44":
+            case SignatureAlgorithm.RSA_SHA256:
+                return private_key.sign(*cls.get_rsa_sha256_parameters(data))
+            case SignatureAlgorithm.MLDSA44:
                 return private_key.sign(data, context=KeyPolicy.MLDSA_CONTEXT)
             case _:
                 raise ParameterError(f"unsupported signature algorithm: {algorithm}")
@@ -275,10 +298,10 @@ class SignatureCipher:
     ) -> bool:
         try:
             match algorithm:
-                case "rsa-sha256":
-                    public_key.verify(signature, *cls.rsa_sha256_parameters(data))
+                case SignatureAlgorithm.RSA_SHA256:
+                    public_key.verify(signature, *cls.get_rsa_sha256_parameters(data))
                     return True
-                case "mldsa44":
+                case SignatureAlgorithm.MLDSA44:
                     public_key.verify(signature, data, context=KeyPolicy.MLDSA_CONTEXT)
                     return True
                 case _:
@@ -301,7 +324,7 @@ def parse_key_record(txt: str) -> dict[str, str]:
 
 def parse_public_key_record(
     txt: str, *, min_bits: int = KeyPolicy.MIN_RSA_BITS
-) -> tuple[Any, int, str]:
+) -> tuple[Any, int, KeyType]:
     return KeyRecord.parse_public(txt, min_bits=min_bits)
 
 
@@ -321,10 +344,10 @@ def evaluate_pk(
     else:
         text = record
     try:
-        key, keysize, key_type = parse_public_key_record(text, min_bits=min_bits)
+        key, key_size, key_type = parse_public_key_record(text, min_bits=min_bits)
     except KeyRecordError as exc:
         raise KeyFormatError(str(exc)) from exc
-    return key, keysize, key_type.encode("ascii"), False
+    return key, key_size, key_type.encode("ascii"), False
 
 
 def fetch_public_key(
@@ -334,12 +357,10 @@ def fetch_public_key(
     timeout: float = 5,
     *,
     min_bits: int = KeyPolicy.MIN_RSA_BITS,
-) -> tuple[Any, int, str]:
+) -> tuple[Any, int, KeyType]:
     name = f"{selector}._domainkey.{domain}".rstrip(".") + "."
     records = lookup_txt_records(dnsfunc, name.encode("ascii"), timeout)
-    record = KeyRecordSet(records).single()
-    if record is None:
-        raise KeyError(f"No key record for {selector}._domainkey.{domain}")
+    record = KeyRecordSet(records).get_single()
     return parse_public_key_record(record.decode("latin-1"), min_bits=min_bits)
 
 
@@ -350,11 +371,11 @@ def lookup_public_key(
     timeout: float = 5,
     *,
     min_bits: int = KeyPolicy.MIN_RSA_BITS,
-) -> tuple[Any, str]:
+) -> tuple[Any, KeyType]:
     domain_name = domain.rstrip(".")
     selector_name = selector.rstrip(".")
     if callable(dns_source):
-        key, _keysize, key_type = fetch_public_key(
+        key, _key_size, key_type = fetch_public_key(
             domain_name, selector_name, dns_source, timeout, min_bits=min_bits
         )
         return key, key_type
@@ -369,10 +390,8 @@ def lookup_public_key(
         )
     else:
         raise TypeError("unsupported DNS source")
-    record = KeyRecordSet(records).single()
-    if record is None:
-        raise KeyError(f"No key record for {selector}._domainkey.{domain}")
-    key, _keysize, key_type = parse_public_key_record(
+    record = KeyRecordSet(records).get_single()
+    key, _key_size, key_type = parse_public_key_record(
         record.decode("latin-1"), min_bits=min_bits
     )
     return key, key_type
@@ -389,17 +408,17 @@ def load_pk_from_dns(
     name_bytes = name.encode("ascii") if isinstance(name, str) else name
     records = lookup_txt_records(resolver, name_bytes, timeout)
     try:
-        record = KeyRecordSet(records).single()
+        record = KeyRecordSet(records).get_single()
+    except KeyError as exc:
+        raise KeyFormatError("missing public key") from exc
     except KeyRecordError as exc:
         raise KeyFormatError(exc.what) from exc
-    if record is None:
-        raise KeyFormatError("missing public key")
     return evaluate_pk(name, record, min_bits=min_bits)
 
 
 def load_private_key(
     data: object, algorithm_hint: str | None = None
-) -> tuple[Any, str]:
+) -> tuple[Any, SignatureAlgorithm]:
     return KeyLoader.load(data, algorithm_hint)
 
 
@@ -413,12 +432,15 @@ def verify_data(public_key: Any, algorithm: str, data: bytes, signature: bytes) 
 
 __all__ = [
     "AlgorithmStatus",
+    "HashAlgorithm",
+    "KeyType",
     "KeyFormatError",
     "KeyLoader",
     "KeyPolicy",
     "KeyRecord",
     "KeyRecordError",
     "KeyRecordSet",
+    "SignatureAlgorithm",
     "classify_hash_algorithm",
     "classify_signature_algorithm",
     "evaluate_pk",

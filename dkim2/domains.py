@@ -1,5 +1,6 @@
 import re
 from email.headerregistry import HeaderRegistry
+from enum import StrEnum
 
 import idna
 
@@ -15,14 +16,17 @@ class DomainName:
     def clean(cls, domain: str) -> str:
         value = domain.strip()
         if not value:
-            return ""
+            raise ValueError("missing domain")
         if value.startswith("[") and value.endswith("]"):
             return value.lower()
         try:
             encoded = idna.encode(value, uts46=True, std3_rules=True)
-        except idna.IDNAError:
-            return ""
-        return encoded.decode("ascii").rstrip(".").lower()
+        except idna.IDNAError as exc:
+            raise ValueError("invalid domain") from exc
+        cleaned = encoded.decode("ascii").rstrip(".").lower()
+        if not cleaned:
+            raise ValueError("invalid domain")
+        return cleaned
 
     @classmethod
     def is_valid(cls, value: str, *, allow_trailing_dot: bool = True) -> bool:
@@ -32,6 +36,16 @@ class DomainName:
         if not candidate or len(candidate) > 253:
             return False
         return all(cls.LABEL_PATTERN.fullmatch(label) for label in candidate.split("."))
+
+    @classmethod
+    def parse(cls, value: str, *, allow_trailing_dot: bool = True) -> str:
+        raw = value.strip()
+        if not allow_trailing_dot and raw.endswith("."):
+            raise ValueError("trailing dot is not allowed")
+        cleaned = cls.clean(raw)
+        if not cls.is_valid(cleaned, allow_trailing_dot=False):
+            raise ValueError("invalid domain")
+        return cleaned
 
     @staticmethod
     def remove_comments(value: str) -> str:
@@ -84,10 +98,7 @@ class DomainName:
         text = parts[0]
         if text.startswith("[") and text.endswith("]"):
             raise ValueError("domain literal")
-        normalized = cls.clean(text)
-        if not normalized:
-            raise ValueError("invalid domain")
-        return normalized
+        return cls.clean(text)
 
     @classmethod
     def matches(cls, first: str, second: str) -> bool:
@@ -101,14 +112,16 @@ class DomainName:
         )
 
 
-class FromMailbox:
+class FromMailboxStatus(StrEnum):
     OK = "ok"
     NONE = "none"
     MANY = "many"
     LITERAL = "literal"
 
+
+class FromMailbox:
     @classmethod
-    def parse(cls, headers: list[bytes]) -> tuple[str, str]:
+    def parse(cls, headers: list[bytes]) -> tuple[FromMailboxStatus, str]:
         registry = HeaderRegistry()
         domains: list[str] = []
         for raw in headers:
@@ -120,27 +133,24 @@ class FromMailbox:
             try:
                 parsed = registry("From", value)
             except Exception:
-                return cls.NONE, ""
+                return FromMailboxStatus.NONE, ""
             if parsed.defects:
-                return cls.NONE, ""
+                return FromMailboxStatus.NONE, ""
             for address in parsed.addresses:
                 domain = getattr(address, "domain", "") or ""
                 domains.append(domain)
         if not domains:
-            return cls.NONE, ""
+            return FromMailboxStatus.NONE, ""
         if len(domains) > 1:
-            return cls.MANY, ""
+            return FromMailboxStatus.MANY, ""
         domain = domains[0].strip()
-        if not domain:
-            return cls.NONE, ""
         if domain.startswith("[") and domain.endswith("]"):
-            return cls.LITERAL, ""
-        normalized = DomainName.clean(domain)
-        if not normalized or not DomainName.is_valid(
-            normalized, allow_trailing_dot=False
-        ):
-            return cls.NONE, ""
-        return cls.OK, normalized
+            return FromMailboxStatus.LITERAL, ""
+        try:
+            normalized = DomainName.parse(domain, allow_trailing_dot=False)
+        except ValueError:
+            return FromMailboxStatus.NONE, ""
+        return FromMailboxStatus.OK, normalized
 
 
 class MailboxAddress:
@@ -157,10 +167,10 @@ class MailboxAddress:
 
 class EnvelopePath:
     @classmethod
-    def unwrap(cls, value: str) -> str | None:
+    def unwrap(cls, value: str) -> str:
         text = value.strip()
         if not (text.startswith("<") and text.endswith(">")):
-            return None
+            raise ValueError("invalid envelope path")
         inner = text[1:-1]
         if inner.startswith("@") and ":" in inner:
             inner = inner.split(":", 1)[1]
@@ -168,46 +178,37 @@ class EnvelopePath:
 
     @classmethod
     def is_valid(cls, path: str, *, allow_null: bool = False) -> bool:
-        inner = cls.unwrap(path)
-        if inner is None:
+        try:
+            inner = cls.unwrap(path).strip()
+        except ValueError:
             return False
-        inner = inner.strip()
         if not inner:
             return allow_null
         try:
-            local, domain = MailboxAddress.parse(inner)
+            _local, domain = MailboxAddress.parse(inner)
         except ValueError:
-            return False
-        if not local or not domain:
             return False
         if domain.startswith("[") and domain.endswith("]"):
             return True
-        normalized = DomainName.clean(domain)
-        return bool(normalized) and DomainName.is_valid(
-            normalized, allow_trailing_dot=False
-        )
+        try:
+            DomainName.parse(domain, allow_trailing_dot=False)
+        except ValueError:
+            return False
+        return True
 
     @classmethod
-    def get_domain(cls, path: str) -> str | None:
-        inner = cls.unwrap(path)
-        if inner is None:
-            return None
-        inner = inner.strip()
+    def get_domain(cls, path: str) -> str:
+        inner = cls.unwrap(path).strip()
         if not inner:
-            return None
+            raise ValueError("missing domain")
         try:
             _local, domain = MailboxAddress.parse(inner)
-        except ValueError:
-            return None
+        except ValueError as exc:
+            raise ValueError("invalid envelope path") from exc
         domain = domain.strip()
-        if not domain or (domain.startswith("[") and domain.endswith("]")):
-            return None
-        normalized = DomainName.clean(domain)
-        if not normalized or not DomainName.is_valid(
-            normalized, allow_trailing_dot=False
-        ):
-            return None
-        return normalized
+        if domain.startswith("[") and domain.endswith("]"):
+            raise ValueError("domain literal")
+        return DomainName.parse(domain, allow_trailing_dot=False)
 
     @classmethod
     def to_rfc5321(cls, address: str, *, allow_null: bool = True) -> str:
@@ -220,10 +221,10 @@ class EnvelopePath:
             if allow_null:
                 return "<>"
             raise ParameterError("recipient path must not be null")
-        inner = cls.unwrap(text)
-        if inner is None:
+        try:
+            inner = cls.unwrap(text).strip()
+        except ValueError:
             inner = text
-        inner = inner.strip()
         try:
             local, domain = MailboxAddress.parse(inner)
         except ValueError as exc:
@@ -231,35 +232,33 @@ class EnvelopePath:
         if domain.startswith("[") and not domain.endswith("]"):
             raise ParameterError(f"invalid domain: {domain}")
         if not domain.startswith("["):
-            normalized = DomainName.clean(domain)
-            if not normalized or not DomainName.is_valid(
-                normalized, allow_trailing_dot=False
-            ):
-                raise ParameterError(f"invalid domain: {domain}")
-            domain = normalized
+            try:
+                domain = DomainName.parse(domain, allow_trailing_dot=False)
+            except ValueError as exc:
+                raise ParameterError(f"invalid domain: {domain}") from exc
         return f"<{local}@{domain}>"
 
     @classmethod
     def addresses_equal(
         cls, first: str, second: str, *, allow_null: bool = False
     ) -> bool:
-        first_inner = cls.unwrap(first)
-        second_inner = cls.unwrap(second)
-        if first_inner is None:
+        try:
+            first_inner = cls.unwrap(first).strip()
+        except ValueError:
             first_inner = first.strip()
-        if second_inner is None:
+        try:
+            second_inner = cls.unwrap(second).strip()
+        except ValueError:
             second_inner = second.strip()
         if not first_inner or not second_inner:
             return allow_null and first_inner == second_inner
         try:
             first_local, first_domain = MailboxAddress.parse(first_inner)
             second_local, second_domain = MailboxAddress.parse(second_inner)
+            first_normalized = DomainName.parse(first_domain, allow_trailing_dot=False)
+            second_normalized = DomainName.parse(
+                second_domain, allow_trailing_dot=False
+            )
         except ValueError:
             return False
-        first_normalized = DomainName.clean(first_domain)
-        second_normalized = DomainName.clean(second_domain)
-        return (
-            first_local == second_local
-            and first_normalized != ""
-            and first_normalized == second_normalized
-        )
+        return first_local == second_local and first_normalized == second_normalized
