@@ -1,0 +1,116 @@
+[build-system]
+build-backend = "flit_scm:buildapi"
+requires = [ "flit-core>=3.2", "flit-scm" ]
+
+[project]
+name = "dkim2"
+readme = "README.md"
+keywords = [ "DKIM", "DKIM2", "email" ]
+license = { file = "LICENSE" }
+requires-python = ">=3.14"
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+  "Natural Language :: English",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: Communications :: Email",
+  "Topic :: Internet",
+  "Topic :: Internet :: Name Service (DNS)",
+  "Topic :: Security",
+  "Topic :: Security :: Cryptography",
+  "Topic :: Software Development :: Libraries",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dynamic = [ "description", "version" ]
+dependencies = [
+  "cryptography>=51.0.1",
+  "dnspython>=2.7",
+  "idna>=3.22",
+]
+[[project.authors]]
+name = "Johannes Maron"
+email = "johannes@maron.family"
+[project.urls]
+Changelog = "https://github.com/relays-to/dkim2/releases"
+Funding = "https://github.com/sponsors/codingjoe"
+Homepage = "https://github.com/relays-to/dkim2"
+Issues = "https://github.com/relays-to/dkim2/issues"
+Releasenotes = "https://github.com/relays-to/dkim2/releases/latest"
+Source = "https://github.com/relays-to/dkim2"
+
+[dependency-groups]
+dev = [
+  { include-group = "test" },
+]
+test = [
+  "pytest",
+  "pytest-cov",
+]
+
+[tool.setuptools_scm]
+write_to = "dkim2/_version.py"
+
+[tool.flit.module]
+name = "dkim2"
+
+[tool.ruff]
+line-length = 88
+indent-width = 4
+src = [ "dkim2", "tests" ]
+[tool.ruff.format]
+preview = true
+indent-style = "space"
+quote-style = "double"
+line-ending = "auto"
+skip-magic-trailing-comma = false
+[tool.ruff.lint]
+extend-select = [
+  "C90",
+  "D",
+  "D213",
+  "E",
+  "G",
+  "N",
+  "PERF",
+  "PT",
+  "PTH",
+  "RET",
+  "S",
+  "SIM",
+  "SLOT",
+  "T20",
+  "TRY",
+  "UP",
+  "W",
+]
+ignore = [ "D1", "D203", "D212", "E501", "RUF01" ]
+per-file-ignores."tests/**" = [ "PLR2004", "S101", "S105", "S106", "S311", "S603", "S607" ]
+flake8-pytest-style.fixture-parentheses = false
+flake8-pytest-style.mark-parentheses = false
+isort.combine-as-imports = true
+isort.force-wrap-aliases = true
+isort.known-first-party = [ "dkim2", "tests" ]
+isort.section-order = [ "future", "standard-library", "third-party", "first-party", "local-folder" ]
+isort.split-on-trailing-comma = true
+pydocstyle.convention = "pep257"
+
+[tool.pyproject-fmt]
+table_format = "long"
+
+[tool.pytest.ini_options]
+minversion = "6.1"
+testpaths = [ "tests" ]
+addopts = "--cov --cov-report=xml --cov-report=term --tb=short -rxs"
+xfail_strict = true
+
+[tool.coverage.run]
+source = [ "dkim2" ]
+[tool.coverage.report]
+skip_covered = true
+show_missing = true
