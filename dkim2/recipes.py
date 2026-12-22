@@ -15,6 +15,7 @@ from .exceptions import (
     InvalidRecipeComplexityError,
     InvalidRecipeJsonError,
     InvalidRecipeStepError,
+    RecipeValueError,
 )
 from .taglist import TagList
 
@@ -39,18 +40,18 @@ class RecipeCodec:
 
     @staticmethod
     def reject_json_value(value: str) -> None:
-        raise ValueError("JSON fractions, exponents, and constants are not allowed")
+        raise RecipeValueError(RecipeValueError.FRACTIONS)
 
     @staticmethod
     def collect_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
             if key != key.lower() or key in result:
-                raise ValueError("JSON keys must be lowercase and unique")
+                raise RecipeValueError(RecipeValueError.LOWERCASE_KEYS)
             try:
                 key.encode("utf-8")
             except UnicodeEncodeError as exc:
-                raise ValueError("JSON key is not valid UTF-8") from exc
+                raise RecipeValueError(RecipeValueError.INVALID_UTF8_KEY) from exc
             result[key] = value
         return result
 
@@ -60,7 +61,9 @@ class RecipeCodec:
         while stack:
             item, depth = stack.pop()
             if depth > cls.MAX_DEPTH:
-                raise InvalidRecipeComplexityError("JSON is nested too deeply")
+                raise InvalidRecipeComplexityError(
+                    InvalidRecipeComplexityError.NESTED_TOO_DEEPLY
+                )
             if isinstance(item, dict):
                 stack.extend((child, depth + 1) for child in item.values())
             elif isinstance(item, list):
@@ -71,7 +74,7 @@ class RecipeCodec:
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise InvalidRecipeJsonError("invalid UTF-8") from exc
+            raise InvalidRecipeJsonError(InvalidRecipeJsonError.INVALID_UTF8) from exc
         try:
             document = json.loads(
                 text,
@@ -80,11 +83,55 @@ class RecipeCodec:
                 object_pairs_hook=cls.collect_object_pairs,
             )
         except RecursionError as exc:
-            raise InvalidRecipeComplexityError("JSON is nested too deeply") from exc
+            raise InvalidRecipeComplexityError(
+                InvalidRecipeComplexityError.NESTED_TOO_DEEPLY
+            ) from exc
         except ValueError as exc:
             raise InvalidRecipeJsonError(str(exc)) from exc
         cls.check_depth(document)
         return document
+
+    @staticmethod
+    def validate_copy_step(value: Any, path: str, last_end: int) -> None:
+        if (
+            not isinstance(value, list)
+            or len(value) != 2
+            or any(
+                not isinstance(item, int) or isinstance(item, bool) for item in value
+            )
+        ):
+            raise InvalidRecipeStepError(path)
+        start, end = value
+        if start < 1 or end < start or start <= last_end:
+            raise InvalidRecipeStepError(path)
+
+    @staticmethod
+    def validate_data_step(value: Any, path: str) -> None:
+        if not isinstance(value, list) or not value:
+            raise InvalidRecipeStepError(path)
+        for item in value:
+            if not isinstance(item, str) or "\r" in item or "\n" in item:
+                raise InvalidRecipeStepError(path)
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise InvalidRecipeStepError(path) from exc
+
+    @staticmethod
+    def validate_base64_step(value: Any, path: str) -> None:
+        if not isinstance(value, list) or not value:
+            raise InvalidRecipeStepError(path)
+        for item in value:
+            if not isinstance(item, str):
+                raise InvalidRecipeStepError(path)
+            try:
+                raw = TagList.decode_base64(
+                    item, allow_fws=False, require_nonempty=True
+                )
+            except ValueError as exc:
+                raise InvalidRecipeStepError(path) from exc
+            if b"\r" in raw or b"\n" in raw:
+                raise InvalidRecipeStepError(path)
 
     @classmethod
     def validate_step_value(
@@ -92,45 +139,11 @@ class RecipeCodec:
     ) -> None:
         match kind:
             case RecipeStepKind.COPY:
-                if (
-                    not isinstance(value, list)
-                    or len(value) != 2
-                    or any(
-                        not isinstance(item, int) or isinstance(item, bool)
-                        for item in value
-                    )
-                ):
-                    raise InvalidRecipeStepError(path)
-                start, end = value
-                if start < 1 or end < start or start <= last_end:
-                    raise InvalidRecipeStepError(path)
-                return
+                cls.validate_copy_step(value, path, last_end)
             case RecipeStepKind.DATA:
-                if not isinstance(value, list) or not value:
-                    raise InvalidRecipeStepError(path)
-                for item in value:
-                    if not isinstance(item, str) or "\r" in item or "\n" in item:
-                        raise InvalidRecipeStepError(path)
-                    try:
-                        item.encode("utf-8")
-                    except UnicodeEncodeError as exc:
-                        raise InvalidRecipeStepError(path) from exc
-                return
+                cls.validate_data_step(value, path)
             case RecipeStepKind.BASE64:
-                if not isinstance(value, list) or not value:
-                    raise InvalidRecipeStepError(path)
-                for item in value:
-                    if not isinstance(item, str):
-                        raise InvalidRecipeStepError(path)
-                    try:
-                        raw = TagList.decode_base64(
-                            item, allow_fws=False, require_nonempty=True
-                        )
-                    except ValueError as exc:
-                        raise InvalidRecipeStepError(path) from exc
-                    if b"\r" in raw or b"\n" in raw:
-                        raise InvalidRecipeStepError(path)
-                return
+                cls.validate_base64_step(value, path)
             case _:
                 raise InvalidRecipeStepError(path)
 
@@ -162,18 +175,18 @@ class RecipeCodec:
         if not isinstance(document, dict) or (
             "h" not in document and "b" not in document
         ):
-            raise InvalidRecipeStepError("root")
+            raise InvalidRecipeStepError(InvalidRecipeStepError.ROOT)
         parsed = RecipeDocument()
         if "h" in document:
             header_recipes = document["h"]
             if not isinstance(header_recipes, dict) or not header_recipes:
-                raise InvalidRecipeStepError("h")
+                raise InvalidRecipeStepError(InvalidRecipeStepError.HEADERS)
             parsed.headers = {}
             for name, steps in header_recipes.items():
                 if not name or not cls.HEADER_NAME_PATTERN.fullmatch(name):
-                    raise InvalidRecipeStepError(f"h.{name}")
+                    raise InvalidRecipeStepError.for_header(name)
                 if not MessageCanonicalizer.is_header_hashed(name.encode("ascii")):
-                    raise InvalidRecipeStepError(f"h.{name}")
+                    raise InvalidRecipeStepError.for_header(name)
                 parsed.headers[name] = cls.validate_steps(steps, f"h.{name}")
         if "b" in document:
             body = document["b"]
@@ -223,7 +236,7 @@ class RecipeReconstructor:
                         or start <= last_end
                         or end > len(source)
                     ):
-                        raise InvalidRecipeStepError(f"{path}[{index}]")
+                        raise InvalidRecipeStepError.for_step(path, index)
                     last_end = end
                     emitted.extend(source[start - 1 : end])
                 case RecipeStepKind.DATA:
@@ -234,7 +247,7 @@ class RecipeReconstructor:
                         for item in value
                     )
                 case _:
-                    raise InvalidRecipeStepError(f"{path}[{index}]")
+                    raise InvalidRecipeStepError.for_step(path, index)
         return emitted
 
     @classmethod
@@ -282,7 +295,7 @@ class RecipeBuilder:
         steps: list[dict[str, list[str]]] = []
         for value in values:
             if b"\r" in value or b"\n" in value:
-                raise InvalidRecipeJsonError("recipe literal contains CR or LF")
+                raise InvalidRecipeJsonError(InvalidRecipeJsonError.RECIPE_LITERAL_CRLF)
             try:
                 kind, item = RecipeStepKind.DATA, value.decode("utf-8")
             except UnicodeDecodeError:
@@ -298,7 +311,7 @@ class RecipeBuilder:
     def get_header_value(raw: bytes) -> bytes:
         value = TagList.get_header_value(raw)
         if b"\r" in value or b"\n" in value:
-            raise InvalidRecipeJsonError("header value contains CR or LF")
+            raise InvalidRecipeJsonError(InvalidRecipeJsonError.HEADER_VALUE_CRLF)
         return value
 
     @classmethod
@@ -370,7 +383,9 @@ class RecipeBuilder:
             try:
                 name_text = name.decode("ascii")
             except UnicodeDecodeError as exc:
-                raise InvalidRecipeJsonError("header name is not ASCII") from exc
+                raise InvalidRecipeJsonError(
+                    InvalidRecipeJsonError.HEADER_NAME_NOT_ASCII
+                ) from exc
             header_recipes[name_text] = cls.recipe_steps(
                 list(reversed(current)), list(reversed(previous)), header=True
             )

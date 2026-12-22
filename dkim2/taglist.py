@@ -3,7 +3,7 @@ import binascii
 import logging
 import re
 
-from .exceptions import DuplicateTag, InvalidTagSpec
+from .exceptions import DuplicateTag, InvalidTagSpec, TagValueError
 
 
 class TagList:
@@ -25,18 +25,18 @@ class TagList:
             cleaned = cls.strip_fws(value)
         else:
             if any(character in " \t\r\n" for character in value):
-                raise ValueError("folding whitespace is not allowed")
+                raise TagValueError(TagValueError.FOLDING_WHITESPACE)
             cleaned = value
         if not cleaned:
             if require_nonempty:
-                raise ValueError("empty base64 value")
+                raise TagValueError(TagValueError.EMPTY_BASE64)
             return b""
         try:
             raw = base64.b64decode(cleaned, validate=True)
         except (binascii.Error, ValueError) as exc:
-            raise ValueError("invalid base64 value") from exc
+            raise TagValueError(TagValueError.INVALID_BASE64) from exc
         if base64.b64encode(raw).decode("ascii") != cleaned:
-            raise ValueError("non-canonical base64 value")
+            raise TagValueError(TagValueError.NON_CANONICAL_BASE64)
         return raw
 
     @classmethod
@@ -55,18 +55,18 @@ class TagList:
         for part in parts:
             spec = part.strip(" \t")
             if not spec or "=" not in spec:
-                raise ValueError("invalid tag spec")
+                raise TagValueError(TagValueError.INVALID_TAG_SPEC)
             name, raw_value = spec.split("=", 1)
             name = name.strip(" \t")
             if not name_pattern.fullmatch(name) or name in tags:
-                raise ValueError("invalid tag name")
+                raise TagValueError(TagValueError.INVALID_TAG_NAME)
             tag_value = raw_value.strip(" \t")
             for character in tag_value:
                 if character in " \t":
                     continue
                 codepoint = ord(character)
                 if not (0x21 <= codepoint <= 0x3A or 0x3C <= codepoint <= 0x7E):
-                    raise ValueError("invalid tag value")
+                    raise TagValueError(TagValueError.INVALID_TAG_VALUE)
             tags[name] = tag_value
         return tags
 

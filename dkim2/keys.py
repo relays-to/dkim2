@@ -1,7 +1,7 @@
 import base64
 import binascii
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from typing import Any
 
@@ -19,7 +19,14 @@ from .dns import (
     get_txt_records as fetch_txt_records,
     lookup_txt_records,
 )
-from .exceptions import KeyFormatError, KeyRecordError, ParameterError
+from .exceptions import (
+    DnsTypeError,
+    KeyFormatError,
+    KeyRecordError,
+    KeyRecordNotFoundError,
+    KeyValueError,
+    ParameterError,
+)
 from .taglist import TagList
 
 
@@ -96,10 +103,52 @@ class KeyRecord:
         try:
             tags = TagList.parse(txt, lowercase_tags=False)
         except ValueError as exc:
-            raise ValueError("invalid key record") from exc
+            raise KeyValueError(KeyValueError.INVALID_KEY_RECORD) from exc
         if "v" in tags and (next(iter(tags)) != "v" or tags["v"] != "DKIM1"):
-            raise ValueError("invalid key record version")
+            raise KeyValueError(KeyValueError.INVALID_KEY_RECORD_VERSION)
         return tags
+
+    @classmethod
+    def get_encoded_public_key(cls, tags: dict[str, str]) -> tuple[bytes, KeyType]:
+        if "p" not in tags:
+            raise KeyRecordError(KeyRecordError.HAS_SYNTAX_ERROR)
+        encoded = TagList.strip_fws(tags["p"])
+        if encoded == "":
+            raise KeyRecordError(KeyRecordError.HAS_BEEN_REVOKED)
+        key_type = tags.get("k", KeyType.RSA)
+        if key_type not in KeyPolicy.KEY_TYPES:
+            raise KeyRecordError(KeyRecordError.ALGORITHM_MISMATCH)
+        try:
+            raw = TagList.decode_base64(encoded, allow_fws=True, require_nonempty=True)
+        except ValueError as exc:
+            raise KeyRecordError(KeyRecordError.HAS_SYNTAX_ERROR) from exc
+        return raw, key_type
+
+    @classmethod
+    def load_mldsa_public_key(cls, raw: bytes) -> tuple[Any, int, KeyType]:
+        if mldsa is None:
+            raise KeyRecordError(KeyRecordError.IS_UNAVAILABLE)
+        if len(raw) != 1312:
+            raise KeyRecordError(KeyRecordError.IS_MALFORMED)
+        try:
+            key = mldsa.MLDSA44PublicKey.from_public_bytes(raw)
+        except ValueError as exc:
+            raise KeyRecordError(KeyRecordError.IS_MALFORMED) from exc
+        return key, 1312 * 8, KeyType.MLDSA44
+
+    @classmethod
+    def load_rsa_public_key(cls, raw: bytes, min_bits: int) -> tuple[Any, int, KeyType]:
+        try:
+            key = serialization.load_der_public_key(raw)
+        except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
+            raise KeyRecordError(KeyRecordError.IS_MALFORMED) from exc
+        if not isinstance(key, rsa.RSAPublicKey):
+            raise KeyRecordError(KeyRecordError.IS_MALFORMED)
+        if key.key_size < max(min_bits, KeyPolicy.MIN_RSA_BITS):
+            raise KeyRecordError(KeyRecordError.TOO_SHORT)
+        if key.public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
+            raise KeyRecordError(KeyRecordError.IS_MALFORMED)
+        return key, key.key_size, KeyType.RSA
 
     @classmethod
     def parse_public(
@@ -108,42 +157,13 @@ class KeyRecord:
         try:
             tags = cls.parse(txt)
         except ValueError as exc:
-            raise KeyRecordError("has a syntax error") from exc
-        if "p" not in tags:
-            raise KeyRecordError("has a syntax error")
-        encoded = TagList.strip_fws(tags["p"])
-        if encoded == "":
-            raise KeyRecordError("has been revoked")
-        key_type = tags.get("k", KeyType.RSA)
-        if key_type not in KeyPolicy.KEY_TYPES:
-            raise KeyRecordError("algorithm mismatch")
-        try:
-            raw = TagList.decode_base64(encoded, allow_fws=True, require_nonempty=True)
-        except ValueError as exc:
-            raise KeyRecordError("has a syntax error") from exc
+            raise KeyRecordError(KeyRecordError.HAS_SYNTAX_ERROR) from exc
+        raw, key_type = cls.get_encoded_public_key(tags)
         match key_type:
             case KeyType.MLDSA44:
-                if mldsa is None:
-                    raise KeyRecordError("is unavailable")
-                if len(raw) != 1312:
-                    raise KeyRecordError("is malformed")
-                try:
-                    key = mldsa.MLDSA44PublicKey.from_public_bytes(raw)
-                except ValueError as exc:
-                    raise KeyRecordError("is malformed") from exc
-                return key, 1312 * 8, KeyType.MLDSA44
+                return cls.load_mldsa_public_key(raw)
             case _:
-                try:
-                    key = serialization.load_der_public_key(raw)
-                except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
-                    raise KeyRecordError("is malformed") from exc
-                if not isinstance(key, rsa.RSAPublicKey):
-                    raise KeyRecordError("is malformed")
-                if key.key_size < max(min_bits, KeyPolicy.MIN_RSA_BITS):
-                    raise KeyRecordError("too short")
-                if key.public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
-                    raise KeyRecordError("is malformed")
-                return key, key.key_size, KeyType.RSA
+                return cls.load_rsa_public_key(raw, min_bits)
 
 
 class KeyRecordSet:
@@ -161,11 +181,11 @@ class KeyRecordSet:
         filtered = self.filter()
         match len(filtered):
             case 0:
-                raise KeyError("No key record")
+                raise KeyRecordNotFoundError()
             case 1:
                 return filtered[0]
             case _:
-                raise KeyRecordError("has multiple records")
+                raise KeyRecordError(KeyRecordError.HAS_MULTIPLE_RECORDS)
 
 
 class DnsJsonKeySource:
@@ -177,33 +197,38 @@ class DnsJsonKeySource:
         if not domain_entries:
             return []
         if not isinstance(domain_entries, Mapping):
-            raise TypeError("DNS JSON domain entry must be a mapping")
+            raise DnsTypeError(DnsTypeError.JSON_DOMAIN)
         entries = domain_entries.get(label)
         if not entries:
             return []
         if not isinstance(entries, (list, tuple)):
-            raise TypeError("DNS JSON label entry must be a sequence")
+            raise DnsTypeError(DnsTypeError.JSON_LABEL)
+        return cls.convert_entries(entries)
+
+    @classmethod
+    def convert_entries(cls, entries: Iterable[object]) -> list[bytes]:
         records: list[bytes] = []
         for entry in entries:
             if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-                raise TypeError("DNS JSON record must be a [type, value] pair")
+                raise DnsTypeError(DnsTypeError.JSON_RECORD)
             entry_type, value = entry
             if str(entry_type).lower() != "txt":
                 continue
-            if isinstance(value, str):
-                records.append(value.encode("latin-1"))
-            elif isinstance(value, bytes):
-                records.append(value)
-            elif isinstance(value, (list, tuple)):
-                records.append(
-                    b"".join(
-                        part if isinstance(part, bytes) else str(part).encode("latin-1")
-                        for part in value
-                    )
-                )
-            else:
-                raise TypeError("DNS JSON TXT value must be a string or sequence")
+            records.append(cls.convert_value(value))
         return records
+
+    @staticmethod
+    def convert_value(value: object) -> bytes:
+        if isinstance(value, str):
+            return value.encode("latin-1")
+        if isinstance(value, bytes):
+            return value
+        if isinstance(value, (list, tuple)):
+            return b"".join(
+                part if isinstance(part, bytes) else str(part).encode("latin-1")
+                for part in value
+            )
+        raise DnsTypeError(DnsTypeError.JSON_TXT)
 
 
 class KeyLoader:
@@ -212,10 +237,47 @@ class KeyLoader:
         cls, key: rsa.RSAPrivateKey
     ) -> tuple[Any, SignatureAlgorithm]:
         if key.key_size < KeyPolicy.MIN_RSA_BITS:
-            raise KeyFormatError("RSA key must be at least 3072 bits")
+            raise KeyFormatError.rsa_key_too_short(KeyPolicy.MIN_RSA_BITS)
         if key.public_key().public_numbers().e != KeyPolicy.REQUIRED_RSA_EXPONENT:
-            raise KeyFormatError("RSA public exponent must be 65537")
+            raise KeyFormatError(KeyFormatError.RSA_EXPONENT)
         return key, SignatureAlgorithm.RSA_SHA256
+
+    @classmethod
+    def load_raw_key(cls, raw: bytes) -> object | None:
+        try:
+            if b"-----BEGIN" in raw:
+                return serialization.load_pem_private_key(raw, password=None)
+            return serialization.load_der_private_key(raw, password=None)
+        except ValueError, TypeError, UnsupportedAlgorithm:
+            return None
+
+    @staticmethod
+    def extract_seed(raw: bytes) -> bytes | None:
+        if len(raw) == 32:
+            return raw
+        try:
+            return base64.b64decode(
+                TagList.strip_fws(raw.decode("ascii")), validate=True
+            )
+        except ValueError, UnicodeDecodeError, binascii.Error:
+            return None
+
+    @classmethod
+    def load_from_seed(
+        cls, seed: bytes, algorithm_hint: str | None
+    ) -> tuple[Any, SignatureAlgorithm]:
+        match algorithm_hint:
+            case SignatureAlgorithm.RSA_SHA256:
+                raise KeyFormatError(KeyFormatError.RSA_PEM_OR_DER)
+            case SignatureAlgorithm.MLDSA44:
+                if mldsa is None:
+                    raise KeyFormatError(KeyFormatError.MLDSA_UNAVAILABLE)
+                return (
+                    mldsa.MLDSA44PrivateKey.from_seed_bytes(seed),
+                    SignatureAlgorithm.MLDSA44,
+                )
+            case _:
+                raise KeyFormatError(KeyFormatError.COULD_NOT_LOAD)
 
     @classmethod
     def load(
@@ -224,17 +286,11 @@ class KeyLoader:
         if algorithm_hint is not None and algorithm_hint not in (
             KeyPolicy.SIGNATURE_ALGORITHMS
         ):
-            raise ParameterError(f"unsupported signature algorithm: {algorithm_hint}")
+            raise ParameterError.unsupported_signature_algorithm(algorithm_hint)
         raw: bytes | None = None
         if isinstance(data, (bytes, bytearray, str)):
             raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
-            try:
-                if b"-----BEGIN" in raw:
-                    loaded = serialization.load_pem_private_key(raw, password=None)
-                else:
-                    loaded = serialization.load_der_private_key(raw, password=None)
-            except ValueError, TypeError, UnsupportedAlgorithm:
-                loaded = None
+            loaded = cls.load_raw_key(raw)
         else:
             loaded = data
         if isinstance(loaded, rsa.RSAPrivateKey):
@@ -242,31 +298,11 @@ class KeyLoader:
         if mldsa is not None and isinstance(loaded, mldsa.MLDSA44PrivateKey):
             return loaded, SignatureAlgorithm.MLDSA44
         if loaded is not None:
-            raise KeyFormatError("could not load private key")
-        seed: bytes | None = None
-        if raw is not None and len(raw) == 32:
-            seed = raw
-        elif raw is not None:
-            try:
-                seed = base64.b64decode(
-                    TagList.strip_fws(raw.decode("ascii")), validate=True
-                )
-            except ValueError, UnicodeDecodeError, binascii.Error:
-                seed = None
+            raise KeyFormatError(KeyFormatError.COULD_NOT_LOAD)
+        seed = cls.extract_seed(raw) if raw is not None else None
         if seed is None or len(seed) != 32:
-            raise KeyFormatError("could not load private key")
-        match algorithm_hint:
-            case SignatureAlgorithm.RSA_SHA256:
-                raise KeyFormatError("RSA private key must be PEM or DER")
-            case SignatureAlgorithm.MLDSA44:
-                if mldsa is None:
-                    raise KeyFormatError("ML-DSA-44 is not available")
-                return (
-                    mldsa.MLDSA44PrivateKey.from_seed_bytes(seed),
-                    SignatureAlgorithm.MLDSA44,
-                )
-            case _:
-                raise KeyFormatError("could not load private key")
+            raise KeyFormatError(KeyFormatError.COULD_NOT_LOAD)
+        return cls.load_from_seed(seed, algorithm_hint)
 
 
 class SignatureCipher:
@@ -286,7 +322,7 @@ class SignatureCipher:
             case SignatureAlgorithm.MLDSA44:
                 return private_key.sign(data, context=KeyPolicy.MLDSA_CONTEXT)
             case _:
-                raise ParameterError(f"unsupported signature algorithm: {algorithm}")
+                raise ParameterError.unsupported_signature_algorithm(algorithm)
 
     @classmethod
     def verify(
@@ -335,12 +371,12 @@ def evaluate_pk(
     min_bits: int = KeyPolicy.MIN_RSA_BITS,
 ) -> tuple[Any, int, bytes, bool]:
     if not record:
-        raise KeyFormatError(f"missing public key: {name}")
+        raise KeyFormatError.missing_public_key(name)
     if isinstance(record, bytes):
         try:
             text = record.decode("ascii")
         except UnicodeDecodeError as exc:
-            raise KeyFormatError("public key record is not ASCII") from exc
+            raise KeyFormatError(KeyFormatError.PUBLIC_KEY_NOT_ASCII) from exc
     else:
         text = record
     try:
@@ -389,7 +425,7 @@ def lookup_public_key(
             dns_source, domain_name, f"{selector_name}._domainkey"
         )
     else:
-        raise TypeError("unsupported DNS source")
+        raise DnsTypeError(DnsTypeError.UNSUPPORTED_SOURCE)
     record = KeyRecordSet(records).get_single()
     key, _key_size, key_type = parse_public_key_record(
         record.decode("latin-1"), min_bits=min_bits
@@ -410,7 +446,7 @@ def load_pk_from_dns(
     try:
         record = KeyRecordSet(records).get_single()
     except KeyError as exc:
-        raise KeyFormatError("missing public key") from exc
+        raise KeyFormatError(KeyFormatError.MISSING_PUBLIC_KEY) from exc
     except KeyRecordError as exc:
         raise KeyFormatError(exc.what) from exc
     return evaluate_pk(name, record, min_bits=min_bits)

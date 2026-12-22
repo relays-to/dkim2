@@ -1,6 +1,7 @@
 import hashlib
 import re
 
+from .exceptions import UnsupportedHashAlgorithmError
 from .keys import HashAlgorithm
 
 
@@ -31,50 +32,49 @@ class MessageCanonicalizer:
     HASH_ALGORITHMS = {HashAlgorithm.SHA512: hashlib.sha512}
 
     @classmethod
+    def find_body_split(cls, raw: bytes) -> tuple[bytes, bytes]:
+        for match in cls.LINE_TERMINATOR_PATTERN.finditer(raw):
+            line_end = match.end()
+            if raw.startswith(b"\r\n", line_end):
+                return raw[: match.start()], raw[line_end + 2 :]
+            if raw[line_end : line_end + 1] in (b"\n", b"\r"):
+                return raw[: match.start()], raw[line_end + 1 :]
+        return raw, b""
+
+    @classmethod
+    def split_header_fields(cls, header_block: bytes) -> list[bytes]:
+        lines: list[tuple[int, int]] = []
+        position = 0
+        for match in cls.LINE_TERMINATOR_PATTERN.finditer(header_block):
+            lines.append((position, match.start()))
+            position = match.end()
+        if position < len(header_block):
+            lines.append((position, len(header_block)))
+        fields: list[bytes] = []
+        field_start: int | None = None
+        field_end = 0
+        for line_start, line_end in lines:
+            line = header_block[line_start:line_end]
+            is_continuation = bool(line) and line[0] in (0x20, 0x09)
+            if is_continuation and field_start is not None:
+                field_end = line_end
+            elif line:
+                if field_start is not None:
+                    fields.append(header_block[field_start:field_end])
+                field_start = line_start
+                field_end = line_end
+        if field_start is not None:
+            fields.append(header_block[field_start:field_end])
+        return fields
+
+    @classmethod
     def parse_message(cls, raw: bytes) -> tuple[list[bytes], bytes]:
         if raw.startswith(b"\r\n"):
             return [], raw[2:]
         if raw.startswith((b"\n", b"\r")):
             return [], raw[1:]
-        header_block = raw
-        body = b""
-        for match in cls.LINE_TERMINATOR_PATTERN.finditer(raw):
-            line_end = match.end()
-            if raw.startswith(b"\r\n", line_end):
-                next_end = line_end + 2
-            elif raw[line_end : line_end + 1] in (b"\n", b"\r"):
-                next_end = line_end + 1
-            else:
-                continue
-            header_block = raw[: match.start()]
-            body = raw[next_end:]
-            break
-        fields: list[bytes] = []
-        field_start: int | None = None
-        field_end = 0
-        position = 0
-        for match in cls.LINE_TERMINATOR_PATTERN.finditer(header_block):
-            line = header_block[position : match.start()]
-            if line and line[0] in (0x20, 0x09) and field_start is not None:
-                field_end = match.start()
-            elif line:
-                if field_start is not None:
-                    fields.append(header_block[field_start:field_end])
-                field_start = position
-                field_end = match.start()
-            position = match.end()
-        if position < len(header_block):
-            line = header_block[position:]
-            if line and line[0] in (0x20, 0x09) and field_start is not None:
-                field_end = len(header_block)
-            elif line:
-                if field_start is not None:
-                    fields.append(header_block[field_start:field_end])
-                field_start = position
-                field_end = len(header_block)
-        if field_start is not None:
-            fields.append(header_block[field_start:field_end])
-        return fields, body
+        header_block, body = cls.find_body_split(raw)
+        return cls.split_header_fields(header_block), body
 
     @classmethod
     def has_malformed_header_field(cls, field: bytes) -> bool:
@@ -117,7 +117,7 @@ class MessageCanonicalizer:
         try:
             return cls.HASH_ALGORITHMS[algorithm](data).digest()
         except KeyError as exc:
-            raise ValueError(f"unsupported hash algorithm: {algorithm}") from exc
+            raise UnsupportedHashAlgorithmError(algorithm) from exc
 
     @classmethod
     def calculate_header_hash(

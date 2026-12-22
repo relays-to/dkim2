@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from .exceptions import DnsTimeoutError
+from .exceptions import DnspythonMissingError, DnsTimeoutError, DnsTypeError
 
 
 class TxtRecord:
@@ -12,7 +12,7 @@ class TxtRecord:
             return item.encode("utf-8")
         if isinstance(item, (list, tuple)):
             return b"".join(cls.to_bytes(part) for part in item)
-        raise TypeError("DNS record must be bytes, str, or a sequence of them")
+        raise DnsTypeError(DnsTypeError.RECORD_TYPE)
 
 
 def get_txt_records(name: bytes | str, timeout: float = 5) -> list[bytes]:
@@ -20,7 +20,7 @@ def get_txt_records(name: bytes | str, timeout: float = 5) -> list[bytes]:
         import dns.exception
         import dns.resolver
     except ImportError as exc:
-        raise RuntimeError("dnspython is required for DNS lookups") from exc
+        raise DnspythonMissingError() from exc
     name_text = name.decode("ascii") if isinstance(name, bytes) else str(name)
     try:
         answer = dns.resolver.resolve(
@@ -37,7 +37,7 @@ def get_txt_records(name: bytes | str, timeout: float = 5) -> list[bytes]:
         dns.resolver.NoResolverConfiguration,
         dns.resolver.NoNameservers,
     ) as exc:
-        raise DnsTimeoutError(f"DNS lookup failed for {name_text}") from exc
+        raise DnsTimeoutError.for_name(name_text) from exc
     if answer is None or getattr(answer, "rrset", True) is None:
         return []
     return [b"".join(rdata.strings) for rdata in answer]
@@ -57,5 +57,5 @@ def lookup_txt_records(
     if isinstance(result, (bytes, str)):
         return [TxtRecord.to_bytes(result)]
     if not isinstance(result, (list, tuple)):
-        raise TypeError("DNS callback must return bytes, str, list, tuple, or None")
+        raise DnsTypeError(DnsTypeError.CALLBACK_TYPE)
     return [TxtRecord.to_bytes(item) for item in result]

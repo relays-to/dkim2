@@ -1,11 +1,12 @@
 import re
+from email.errors import MessageError
 from email.headerregistry import HeaderRegistry
 from enum import StrEnum
 
 import idna
 
 from .canonicalization import MessageCanonicalizer
-from .exceptions import ParameterError
+from .exceptions import DomainValueError, ParameterError
 from .taglist import TagList
 
 
@@ -16,16 +17,16 @@ class DomainName:
     def clean(cls, domain: str) -> str:
         value = domain.strip()
         if not value:
-            raise ValueError("missing domain")
+            raise DomainValueError(DomainValueError.MISSING_DOMAIN)
         if value.startswith("[") and value.endswith("]"):
             return value.lower()
         try:
             encoded = idna.encode(value, uts46=True, std3_rules=True)
         except idna.IDNAError as exc:
-            raise ValueError("invalid domain") from exc
+            raise DomainValueError(DomainValueError.INVALID_DOMAIN) from exc
         cleaned = encoded.decode("ascii").rstrip(".").lower()
         if not cleaned:
-            raise ValueError("invalid domain")
+            raise DomainValueError(DomainValueError.INVALID_DOMAIN)
         return cleaned
 
     @classmethod
@@ -41,10 +42,10 @@ class DomainName:
     def parse(cls, value: str, *, allow_trailing_dot: bool = True) -> str:
         raw = value.strip()
         if not allow_trailing_dot and raw.endswith("."):
-            raise ValueError("trailing dot is not allowed")
+            raise DomainValueError(DomainValueError.TRAILING_DOT)
         cleaned = cls.clean(raw)
         if not cls.is_valid(cleaned, allow_trailing_dot=False):
-            raise ValueError("invalid domain")
+            raise DomainValueError(DomainValueError.INVALID_DOMAIN)
         return cleaned
 
     @staticmethod
@@ -54,28 +55,20 @@ class DomainName:
         in_quotes = False
         escaped = False
         for character in value:
+            keep = True
             if escaped:
-                if depth == 0:
-                    result.append(character)
                 escaped = False
-                continue
-            if character == "\\":
-                if depth == 0:
-                    result.append(character)
+            elif character == "\\":
                 escaped = True
-                continue
-            if character == '"' and depth == 0:
+            elif character == '"' and depth == 0:
                 in_quotes = not in_quotes
-                result.append(character)
-                continue
-            if not in_quotes:
-                if character == "(":
-                    depth += 1
-                    continue
-                if character == ")" and depth > 0:
-                    depth -= 1
-                    continue
-            if depth == 0:
+            elif not in_quotes and character == "(":
+                depth += 1
+                keep = False
+            elif not in_quotes and character == ")" and depth > 0:
+                depth -= 1
+                keep = False
+            if keep and depth == 0:
                 result.append(character)
         return "".join(result)
 
@@ -87,17 +80,17 @@ class DomainName:
         if start != -1 and end > start:
             text = text[start + 1 : end].strip()
         if not text:
-            raise ValueError("missing domain")
+            raise DomainValueError(DomainValueError.MISSING_DOMAIN)
         if "@" in text:
             text = text.rpartition("@")[2].strip()
         if not text:
-            raise ValueError("missing domain")
+            raise DomainValueError(DomainValueError.MISSING_DOMAIN)
         parts = text.split()
         if not parts:
-            raise ValueError("missing domain")
+            raise DomainValueError(DomainValueError.MISSING_DOMAIN)
         text = parts[0]
         if text.startswith("[") and text.endswith("]"):
-            raise ValueError("domain literal")
+            raise DomainValueError(DomainValueError.DOMAIN_LITERAL)
         return cls.clean(text)
 
     @classmethod
@@ -132,7 +125,7 @@ class FromMailbox:
             )
             try:
                 parsed = registry("From", value)
-            except Exception:
+            except ValueError, IndexError, AssertionError, MessageError:
                 return FromMailboxStatus.NONE, ""
             if parsed.defects:
                 return FromMailboxStatus.NONE, ""
@@ -158,10 +151,10 @@ class MailboxAddress:
     def parse(cls, value: str) -> tuple[str, str]:
         text = value.strip()
         if "@" not in text:
-            raise ValueError("missing at sign")
+            raise DomainValueError(DomainValueError.MISSING_AT_SIGN)
         local, _separator, domain = text.rpartition("@")
         if not local or not domain:
-            raise ValueError("invalid mailbox")
+            raise DomainValueError(DomainValueError.INVALID_MAILBOX)
         return local, domain
 
 
@@ -170,7 +163,7 @@ class EnvelopePath:
     def unwrap(cls, value: str) -> str:
         text = value.strip()
         if not (text.startswith("<") and text.endswith(">")):
-            raise ValueError("invalid envelope path")
+            raise DomainValueError(DomainValueError.INVALID_ENVELOPE_PATH)
         inner = text[1:-1]
         if inner.startswith("@") and ":" in inner:
             inner = inner.split(":", 1)[1]
@@ -200,14 +193,14 @@ class EnvelopePath:
     def get_domain(cls, path: str) -> str:
         inner = cls.unwrap(path).strip()
         if not inner:
-            raise ValueError("missing domain")
+            raise DomainValueError(DomainValueError.MISSING_DOMAIN)
         try:
             _local, domain = MailboxAddress.parse(inner)
         except ValueError as exc:
-            raise ValueError("invalid envelope path") from exc
+            raise DomainValueError(DomainValueError.INVALID_ENVELOPE_PATH) from exc
         domain = domain.strip()
         if domain.startswith("[") and domain.endswith("]"):
-            raise ValueError("domain literal")
+            raise DomainValueError(DomainValueError.DOMAIN_LITERAL)
         return DomainName.parse(domain, allow_trailing_dot=False)
 
     @classmethod
@@ -216,11 +209,11 @@ class EnvelopePath:
         if not text:
             if allow_null:
                 return "<>"
-            raise ParameterError("envelope path must not be empty")
+            raise ParameterError(ParameterError.EMPTY_ENVELOPE_PATH)
         if text == "<>":
             if allow_null:
                 return "<>"
-            raise ParameterError("recipient path must not be null")
+            raise ParameterError(ParameterError.NULL_RECIPIENT_PATH)
         try:
             inner = cls.unwrap(text).strip()
         except ValueError:
@@ -228,14 +221,14 @@ class EnvelopePath:
         try:
             local, domain = MailboxAddress.parse(inner)
         except ValueError as exc:
-            raise ParameterError(f"invalid mailbox: {address}") from exc
+            raise ParameterError.invalid_mailbox(address) from exc
         if domain.startswith("[") and not domain.endswith("]"):
-            raise ParameterError(f"invalid domain: {domain}")
+            raise ParameterError.invalid_domain(domain)
         if not domain.startswith("["):
             try:
                 domain = DomainName.parse(domain, allow_trailing_dot=False)
             except ValueError as exc:
-                raise ParameterError(f"invalid domain: {domain}") from exc
+                raise ParameterError.invalid_domain(domain) from exc
         return f"<{local}@{domain}>"
 
     @classmethod
